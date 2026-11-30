@@ -329,15 +329,15 @@ value, such as an environment variable.
 
 #### Setting the log level
 
-The workpool component declares an optional `LOG_LEVEL` environment variable. If
-it's set to a valid log level, it takes precedence over the `logLevel` passed
-via the client or `config.update`. This is handy for turning on verbose logging
-in production without redeploying.
+The workpool component has log levels configurable via an optional env variable.
+The default is `REPORT` which periodically prints stats about the Workpool.
+If you want per-job stats emitted, use `INFO`.
 
-Bind it from your app's `convex.config.ts`:
+If set, it takes precedence over the deprecated `logLevel` argument passed
+via the client.
 
 ```ts
-// convex/convex.config.ts
+// convex/convex.config.ts (your app)
 import { defineApp } from "convex/server";
 import workpool from "@convex-dev/workpool/convex.config.js";
 
@@ -346,8 +346,23 @@ app.use(workpool, { env: { LOG_LEVEL: "DEBUG" } });
 export default app;
 ```
 
-You can also bind it by reference to one of your app's own env vars
-(`app.use(workpool, { env: { LOG_LEVEL: app.env.MY_LOG_LEVEL } })`).
+To turn on verbose logging in production without redeploying, you can 
+bind it to one of your app's own env vars:
+
+```ts
+// convex/convex.config.ts
+import { defineApp } from "convex/server";
+import workpool from "@convex-dev/workpool/convex.config.js";
+
+const app = defineApp({
+  env: { WORKPOOL_LOG_LEVEL: vLogLevel },
+});
+app.use(workpool, {
+  name: "myWorkpool",
+  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+});
+export default app;
+```
 
 ### Options for enqueueing work
 
