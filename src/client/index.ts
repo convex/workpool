@@ -436,6 +436,7 @@ export type WorkpoolOptions = {
    * [Axiom](https://axiom.co) for monitoring.
    * With DEBUG, you can see timers and internal events for work being
    * scheduled.
+   * @deprecated You can now configure the log level via an env var.
    */
   logLevel?: LogLevel;
 } & WorkpoolRetryOptions;
