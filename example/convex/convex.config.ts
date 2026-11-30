@@ -6,7 +6,7 @@ import { vLogLevel } from "@convex-dev/workpool";
 
 const app = defineApp({
   httpPrefix: "/api",
-  env: { WORKPOOL_LOG_LEVEL: vLogLevel },
+  env: { WORKPOOL_LOG_LEVEL: vLogLevel.optional() },
 });
 app.use(workpool, {
   name: "smallPool",
