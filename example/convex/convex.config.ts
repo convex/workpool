@@ -26,7 +26,8 @@ app.use(workpool, {
 });
 app.use(workpoolOld, {
   name: "oldWorkpool",
-  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+  // Old workpool doesn't have a log level env var
+  // env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
 });
 app.use(staticHosting, { httpPrefix: "/" });
 
