@@ -2,13 +2,32 @@ import { defineApp } from "convex/server";
 import workpool from "@convex-dev/workpool/convex.config";
 import workpoolOld from "@convex-dev/workpool-old/convex.config";
 import staticHosting from "@convex-dev/static-hosting/convex.config";
+import { vLogLevel } from "@convex-dev/workpool";
 
-const app = defineApp({ httpPrefix: "/api" });
-app.use(workpool, { name: "smallPool" });
-app.use(workpool, { name: "bigPool" });
-app.use(workpool, { name: "serializedPool" });
-app.use(workpool, { name: "testWorkpool" });
-app.use(workpoolOld, { name: "oldWorkpool" });
+const app = defineApp({
+  httpPrefix: "/api",
+  env: { WORKPOOL_LOG_LEVEL: vLogLevel },
+});
+app.use(workpool, {
+  name: "smallPool",
+  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+});
+app.use(workpool, {
+  name: "bigPool",
+  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+});
+app.use(workpool, {
+  name: "serializedPool",
+  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+});
+app.use(workpool, {
+  name: "testWorkpool",
+  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+});
+app.use(workpoolOld, {
+  name: "oldWorkpool",
+  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+});
 app.use(staticHosting, { httpPrefix: "/" });
 
 export default app;

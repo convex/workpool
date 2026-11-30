@@ -5,7 +5,6 @@ import { internalAction, internalMutation } from "../../_generated/server";
 
 const pool = new Workpool(components.testWorkpool, {
   maxParallelism: 1,
-  logLevel: "WARN",
 });
 
 export const blocker = internalAction({

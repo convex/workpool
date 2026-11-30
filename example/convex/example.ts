@@ -24,17 +24,14 @@ const bigPool = new Workpool(components.bigPool, {
     base: 2,
   },
   retryActionsByDefault: true,
-  logLevel: "INFO",
 });
 const smallPool = new Workpool(components.smallPool, {
   maxParallelism: 3,
   retryActionsByDefault: true,
-  logLevel: "INFO",
 });
 const serializedPool = new Workpool(components.serializedPool, {
   maxParallelism: 1,
   retryActionsByDefault: true,
-  logLevel: "INFO",
 });
 const console = createLogger("DEBUG");
 
