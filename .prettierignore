@@ -2,3 +2,6 @@
 
 # Local anonymous test deployment state
 .convex/
+
+# Benchmark output
+bench/results/

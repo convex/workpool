@@ -1,0 +1,8 @@
+{
+  "name": "workpool-payload-bench",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "convex": "*"
+  }
+}
