@@ -284,9 +284,10 @@ describe("lost completion", () => {
   it("dead-letters an action whose inline and fallback completions both fail", async () => {
     const t = setup();
     const a = await enqueue(t, "A", { action: true });
-    // The first failure is `runBatch` completing inline; the second is the
-    // `complete` that `scheduleCompletion` schedules as the fallback.
-    completeFaults.set(a, 2);
+    // The first failure is `runBatch` completing inline, the second is the
+    // `complete` that `scheduleCompletion` schedules as the fallback, and the
+    // third is the one rerun `recoverCompletion` gives a failed completion.
+    completeFaults.set(a, 3);
     const b = await enqueue(t, "B");
 
     await drive(t, 10 * MINUTE);
