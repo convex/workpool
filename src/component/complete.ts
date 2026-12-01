@@ -9,19 +9,19 @@ import { type OnCompleteArgs, type RunResult, vResult } from "./shared.js";
 import { recordCompleted } from "./stats.js";
 import { assert } from "convex-helpers";
 
-export type CompleteJob = Infer<typeof completeArgs.fields.jobs.element>;
+export type CompleteJob = Infer<typeof vCompleteJob>;
+
+export const vCompleteJob = v.object({
+  runResult: vResult,
+  workId: v.id("work"),
+  attempt: v.number(),
+  nonRetryable: v.optional(v.boolean()),
+  // TODO: need to be careful about removing this field later
+  runOnCompleteInline: v.optional(v.boolean()),
+});
 
 const completeArgs = v.object({
-  jobs: v.array(
-    v.object({
-      runResult: vResult,
-      workId: v.id("work"),
-      attempt: v.number(),
-      nonRetryable: v.optional(v.boolean()),
-      // TODO: need to be careful about removing this field later
-      runOnCompleteInline: v.optional(v.boolean()),
-    }),
-  ),
+  jobs: v.array(vCompleteJob),
 });
 export async function completeHandler(
   ctx: MutationCtx,
@@ -114,6 +114,7 @@ export async function completeHandler(
       await ctx.db.patch("work", work._id, {
         attempts: work.attempts,
         completionId: undefined,
+        completionRerun: undefined,
       });
       const pendingCompletion = await ctx.db
         .query("pendingCompletion")
