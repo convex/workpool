@@ -25,6 +25,8 @@ import { type LogLevel } from "../component/logging.js";
 import {
   type Config,
   DEFAULT_RETRY_BEHAVIOR,
+  layoutPayload,
+  MAX_FILES_PER_TRANSACTION,
   type RetryBehavior,
   type RunResult,
   type OnCompleteArgs as SharedOnCompleteArgs,
@@ -644,6 +646,10 @@ export async function enqueueBatch<
   const MAX_BATCH_SIZE = 8_000_000;
   let currentBatch = [];
   let currentBatchSize = 0;
+  let currentBatchFiles = 0;
+  const context = defaults.onComplete?.context;
+  const contextSize =
+    context === undefined ? 0 : getConvexSize(context as Value);
 
   for (const fnArgs of fnArgsArray) {
     const item = {
@@ -652,19 +658,27 @@ export async function enqueueBatch<
       fnType,
     };
     const itemSize = getConvexSize(item as Value);
+    // Args and context too large for a document are stored as files, and a
+    // mutation can only store so many.
+    const layout = layoutPayload(getConvexSize(fnArgs as Value), contextSize);
+    const itemFiles =
+      Number(layout.args === "file") + Number(layout.context === "file");
 
     // If adding this item would exceed the limit, start a new batch
     if (
       currentBatch.length > 0 &&
-      currentBatchSize + itemSize > MAX_BATCH_SIZE
+      (currentBatchSize + itemSize > MAX_BATCH_SIZE ||
+        currentBatchFiles + itemFiles > MAX_FILES_PER_TRANSACTION)
     ) {
       batches.push({ items: currentBatch });
       currentBatch = [];
       currentBatchSize = 0;
+      currentBatchFiles = 0;
     }
 
     currentBatch.push(item);
     currentBatchSize += itemSize;
+    currentBatchFiles += itemFiles;
   }
 
   // Add the last batch if it has items

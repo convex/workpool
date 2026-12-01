@@ -1,4 +1,4 @@
-import { type ObjectType, v, getConvexSize } from "convex/values";
+import { type ObjectType, v } from "convex/values";
 import type { WithoutSystemFields } from "convex/server";
 import { api } from "./_generated/api.js";
 import { type Doc, type Id } from "./_generated/dataModel.js";
@@ -28,10 +28,12 @@ import {
 import { recordEnqueued } from "./stats.js";
 import { getOrUpdateGlobals } from "./config.js";
 import { findPendingStart } from "./pendingStart.js";
-
-const INLINE_METADATA_THRESHOLD = 8_000; // 8KB threshold
-const MAX_DOC_SIZE = 1_000_000; // Some buffer for 1MiB actual limit
-const PAYLOAD_DOC_OVERHEAD = 78; // Size of { args: null, context: null }
+import {
+  assertCanStorePayloads,
+  preparePayload,
+  type PreparedPayload,
+  writePayload,
+} from "./payload.js";
 
 const itemArgs = {
   fnHandle: v.string(),
@@ -57,57 +59,36 @@ export const enqueue = mutation({
     return await enqueueHandler(ctx, console, itemArgs);
   },
 });
+function prepareItem(item: ObjectType<typeof itemArgs>) {
+  return preparePayload(item.fnName, item.fnArgs, item.onComplete?.context);
+}
+
 /** Exported for tests, so they enqueue exactly what the public API writes. */
 export async function enqueueHandler(
   ctx: MutationCtx,
   console: Logger,
   { runAt, ...workArgs }: ObjectType<typeof itemArgs>,
+  // Prepared and budget-checked by enqueueBatch.
+  prepared?: PreparedPayload,
 ) {
   runAt = boundScheduledTime(runAt, console);
 
-  const fnArgsSize = getConvexSize(workArgs.fnArgs);
-  if (fnArgsSize > MAX_DOC_SIZE) {
-    throw new Error(
-      `Function arguments for function ${workArgs.fnName} too large: ${fnArgsSize} bytes (max: ${MAX_DOC_SIZE} bytes)`,
-    );
+  let payload = prepared;
+  if (!payload) {
+    payload = prepareItem({ runAt, ...workArgs });
+    await assertCanStorePayloads(ctx, workArgs.fnName, [payload]);
   }
-
-  let contextSize = 0;
-  const context = workArgs.onComplete?.context;
-  if (context !== undefined) {
-    contextSize = getConvexSize(context);
-    if (contextSize > MAX_DOC_SIZE) {
-      throw new Error(
-        `OnComplete context for function ${workArgs.fnName} too large: ${contextSize} bytes (max: ${MAX_DOC_SIZE} bytes)`,
-      );
-    }
-  }
-
+  const { context, ...payloadFields } = await writePayload(ctx, payload);
+  const { fnArgs: _, onComplete, ...rest } = workArgs;
   const workItem: WithoutSystemFields<Doc<"work">> = {
-    ...workArgs,
+    ...rest,
+    ...payloadFields,
     attempts: 0,
   };
-
-  if (fnArgsSize >= INLINE_METADATA_THRESHOLD) {
-    // Args are large, store separately
-    const payloadDoc: { args: Record<string, any>; context?: unknown } = {
-      args: workArgs.fnArgs,
-    };
-    workItem.payloadSize = fnArgsSize + PAYLOAD_DOC_OVERHEAD;
-    delete workItem.fnArgs;
-    if (contextSize >= INLINE_METADATA_THRESHOLD) {
-      // Context is also too big to inline
-      payloadDoc.context = context;
-      workItem.payloadSize += contextSize;
-      delete workItem.onComplete!.context;
-    }
-    workItem.payloadId = await ctx.db.insert("payload", payloadDoc);
-  } else if (fnArgsSize + contextSize >= INLINE_METADATA_THRESHOLD) {
-    // Args are small enough, but combined with context it's too big.
-    // Store just context in this case.
-    workItem.payloadId = await ctx.db.insert("payload", { context });
-    delete workItem.onComplete!.context;
-    workItem.payloadSize = contextSize + PAYLOAD_DOC_OVERHEAD;
+  if (onComplete) {
+    const { context: _, ...withoutContext } = onComplete;
+    workItem.onComplete =
+      context === undefined ? withoutContext : { ...withoutContext, context };
   }
 
   // Store the work item
@@ -145,8 +126,14 @@ export const enqueueBatch = mutation({
   handler: async (ctx, { config, items }) => {
     const globals = await getOrUpdateGlobals(ctx, config);
     const console = createLogger(globals.logLevel);
+    // Check the whole batch's files against this transaction's file budget
+    // before writing anything.
+    const payloads = items.map(prepareItem);
+    await assertCanStorePayloads(ctx, items[0]?.fnName ?? "", payloads);
     await kickMainLoop(ctx, "enqueue");
-    return Promise.all(items.map((item) => enqueueHandler(ctx, console, item)));
+    return Promise.all(
+      items.map((item, i) => enqueueHandler(ctx, console, item, payloads[i])),
+    );
   },
 });
 

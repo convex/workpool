@@ -189,6 +189,61 @@ export const status = v.union(
 );
 export type Status = Infer<typeof status>;
 
+/** Args and context smaller than this stay on the work document. */
+export const INLINE_METADATA_THRESHOLD = 8_000; // 8KB threshold
+/** Some buffer under the 1 MiB document limit. */
+export const MAX_DOC_SIZE = 1_000_000;
+/**
+ * Args, onComplete context and return values larger than this are kept in file
+ * storage instead of a document or a scheduled function's arguments.
+ */
+export const FILE_STORAGE_THRESHOLD = MAX_DOC_SIZE;
+/** Size of { args: null, context: null }. */
+export const PAYLOAD_DOC_OVERHEAD = 78;
+/** A mutation's file storage limits, shared with any functions it calls. */
+export const MAX_FILES_PER_TRANSACTION = 10;
+export const MAX_FILE_BYTES_PER_TRANSACTION = 1 << 24; // 16 MiB
+
+/** Where a job's args or onComplete context are stored. */
+export type Placement = "inline" | "doc" | "file";
+
+/**
+ * Small values stay on the work document, mid-sized ones share a payload
+ * document, and values too large for a document go to file storage.
+ * Sizes are from `getConvexSize`; a missing context has size 0.
+ */
+export function layoutPayload(
+  argsSize: number,
+  contextSize: number,
+): { args: Placement; context: Placement } {
+  let args: Placement =
+    argsSize > FILE_STORAGE_THRESHOLD
+      ? "file"
+      : argsSize >= INLINE_METADATA_THRESHOLD
+        ? "doc"
+        : "inline";
+  let context: Placement = "inline";
+  if (contextSize > FILE_STORAGE_THRESHOLD) {
+    context = "file";
+  } else if (
+    args === "inline"
+      ? argsSize + contextSize >= INLINE_METADATA_THRESHOLD
+      : contextSize >= INLINE_METADATA_THRESHOLD
+  ) {
+    context = "doc";
+  }
+  // Each fits a payload document on its own, but not together.
+  if (
+    args === "doc" &&
+    context === "doc" &&
+    argsSize + contextSize + PAYLOAD_DOC_OVERHEAD > MAX_DOC_SIZE
+  ) {
+    if (argsSize >= contextSize) args = "file";
+    else context = "file";
+  }
+  return { args, context };
+}
+
 export function boundScheduledTime(ms: number, console: Logger): number {
   if (ms < Date.now() - YEAR) {
     console.error("scheduled time is too old, defaulting to now", ms);
