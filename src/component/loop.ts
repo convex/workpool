@@ -21,10 +21,12 @@ import {
   type LogLevel,
 } from "./logging.js";
 import {
+  boundDelay,
   type Config,
   DEFAULT_MAX_PARALLELISM,
   fromTimestamp,
   fromSegment,
+  MAX_DELAY_MS,
   maxBigint,
   MINUTE,
   MIN_TIMESTAMP,
@@ -205,7 +207,14 @@ export const getBatch = internalQuery({
       .first();
     const waits: number[] = [];
     if (futureStart) {
-      waits.push(fromTimestamp(futureStart.segment as bigint) - Date.now());
+      // Earlier versions could queue starts further out than MAX_DELAY_MS;
+      // wake by then and look again.
+      waits.push(
+        Math.min(
+          fromTimestamp(futureStart.segment as bigint) - Date.now(),
+          MAX_DELAY_MS,
+        ),
+      );
     }
     if (running.length > 0) {
       const nextRecovery = lastRecovery + RECOVERY_PERIOD_NS;
@@ -243,8 +252,13 @@ export const run = internalMutation({
         await ctx.db.patch("work", work._id, {
           pendingStartId: start.pendingId,
         });
+        // Legacy retries had no bound on their backoff.
+        const startAt = Math.min(
+          fromSegment(start.segment),
+          Date.now() + MAX_DELAY_MS,
+        );
         await ctx.db.patch("pendingStart", start.pendingId, {
-          segment: toTimestamp(fromSegment(start.segment)),
+          segment: toTimestamp(startAt),
         });
       }
       await ctx.db.patch("internalState", state._id, {
@@ -809,7 +823,14 @@ async function rescheduleJob(
   const backoffMs =
     work.retryBehavior.initialBackoffMs *
     Math.pow(work.retryBehavior.base, work.attempts - 1);
-  const nextAttempt = withJitter(backoffMs);
+  const requestedMs = withJitter(backoffMs);
+  // Nothing bounds the configured backoff, and it may not even be a number.
+  const nextAttempt = boundDelay(requestedMs);
+  if (nextAttempt !== requestedMs) {
+    console.warn(
+      `[main] ${work._id} retry backoff of ${requestedMs}ms is out of range, retrying in ${nextAttempt}ms`,
+    );
+  }
   // Date.now() is at least this mutation's snapshot, so retries cannot land
   // behind the incoming cursor, which is bounded by the query's snapshot.
   const segment = toTimestamp(Date.now() + nextAttempt);
