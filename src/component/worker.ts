@@ -18,12 +18,20 @@ import { createLogger, type Logger, logLevel } from "./logging.js";
 import type { RunResult } from "./shared.js";
 import type { CompleteJob } from "./complete.js";
 import { assert } from "convex-helpers";
+import {
+  deleteFile,
+  readArgsInAction,
+  readArgsInMutation,
+  spillReturnValue,
+  spillReturnValueInAction,
+} from "./payload.js";
 
 const commonRunArgs = {
   workId: v.id("work"),
   fnHandle: v.string(),
   fnArgs: v.optional(v.record(v.string(), v.any())),
   payloadId: v.optional(v.id("payload")),
+  argsFileId: v.optional(v.id("_storage")),
   attempt: v.number(),
 };
 
@@ -37,6 +45,7 @@ export const runMutationWrapper = internalMutation({
     workId: v.id("work"),
     fnHandle: v.string(),
     payloadId: v.optional(v.id("payload")),
+    argsFileId: v.optional(v.id("_storage")),
     fnArgs: v.optional(v.record(v.string(), v.any())),
     fnType: v.union(v.literal("query"), v.literal("mutation")),
     logLevel,
@@ -45,27 +54,32 @@ export const runMutationWrapper = internalMutation({
   handler: async (ctx, { workId, attempt, ...args }) => {
     const console = createLogger(args.logLevel);
 
-    let fnArgs = args.fnArgs;
-    if (!fnArgs) {
-      assert(args.payloadId);
-      const payload = await ctx.db.get("payload", args.payloadId);
-      assert(payload?.args);
-      fnArgs = payload.args;
-    }
+    const fnArgs = await readArgsInMutation(ctx, args);
 
+    let returnValueFileId: Id<"_storage"> | undefined;
     try {
       const returnValue = await (args.fnType === "query"
         ? ctx.runQuery(args.fnHandle as FunctionHandle<"query">, fnArgs)
         : ctx.runMutation(args.fnHandle as FunctionHandle<"mutation">, fnArgs));
+      // A large return value would otherwise be written into this and the
+      // onComplete's scheduled function arguments.
+      returnValueFileId = await spillReturnValue(ctx, console, returnValue);
+      const job: CompleteJob = returnValueFileId
+        ? {
+            workId,
+            runResult: { kind: "success", returnValue: null },
+            returnValueFileId,
+            attempt,
+          }
+        : { workId, runResult: { kind: "success", returnValue }, attempt };
       // NOTE: we could run the `saveResult` handler here, or call `ctx.runMutation`,
       // but we want the mutation to be a separate transaction to reduce the window for OCCs.
       await ctx.scheduler.runAfter(0, internal.complete.complete, {
-        jobs: [
-          { workId, runResult: { kind: "success", returnValue }, attempt },
-        ],
+        jobs: [job],
       });
     } catch (e: unknown) {
       console.error(e);
+      if (returnValueFileId) await deleteFile(ctx, returnValueFileId);
       const runResult = failedResult(e);
       await ctx.scheduler.runAfter(0, internal.complete.complete, {
         jobs: [
@@ -141,9 +155,31 @@ async function completeInline(
     console.error(
       `[runBatch] completing ${job.workId} inline failed, falling back to scheduled onComplete: ${e}`,
     );
-    await ctx.scheduler.runAfter(0, internal.complete.complete, {
-      jobs: [job],
-    });
+    // Keep a large return value out of the scheduled function's arguments.
+    const returnValueFileId =
+      job.runResult.kind === "success"
+        ? await spillReturnValueInAction(
+            ctx,
+            console,
+            job.runResult.returnValue,
+          )
+        : undefined;
+    try {
+      await ctx.scheduler.runAfter(0, internal.complete.complete, {
+        jobs: [
+          returnValueFileId
+            ? {
+                ...job,
+                runResult: { kind: "success", returnValue: null },
+                returnValueFileId,
+              }
+            : job,
+        ],
+      });
+    } catch (e) {
+      if (returnValueFileId) await ctx.storage.delete(returnValueFileId);
+      throw e;
+    }
   }
 }
 
@@ -154,6 +190,7 @@ async function runOne(
     fnHandle: string;
     fnArgs?: Record<string, unknown>;
     payloadId?: Id<"payload">;
+    argsFileId?: Id<"_storage">;
     fnType: "action" | "query";
   },
 ) {
@@ -165,13 +202,9 @@ async function runOne(
   try {
     // Fetch args from payload if stored separately. Inside the try so a
     // missing/corrupt payload fails this item rather than the whole batch.
-    let fnArgs = args.fnArgs;
-    if (fnArgs === undefined) {
-      assert(args.payloadId);
-      fnArgs = await ctx.runQuery(internal.worker.getWorkArgs, {
-        payloadId: args.payloadId,
-      });
-    }
+    const fnArgs = await readArgsInAction(ctx, args, (payloadId) =>
+      ctx.runQuery(internal.worker.getWorkArgs, { payloadId }),
+    );
     const returnValue =
       args.fnType === "action"
         ? await ctx.runAction(args.fnHandle as FunctionHandle<"action">, fnArgs)

@@ -1,13 +1,22 @@
 import type { FunctionHandle } from "convex/server";
-import { getConvexSize, type Infer, v } from "convex/values";
-import type { Id } from "./_generated/dataModel.js";
+import { getConvexSize, type Infer, v, type Value } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { internal } from "./_generated/api.js";
 import { internalMutation, type MutationCtx } from "./_generated/server.js";
 import { kickMainLoop } from "./kick.js";
-import { createLogger } from "./logging.js";
+import { createLogger, type Logger } from "./logging.js";
 import { type OnCompleteArgs, type RunResult, vResult } from "./shared.js";
 import { recordCompleted } from "./stats.js";
 import { assert } from "convex-helpers";
+import {
+  deleteFile,
+  deletePayload,
+  type FileBudget,
+  fileReadBudget,
+  fileSizes,
+  readFileIfExists,
+  spillReturnValue,
+} from "./payload.js";
 
 export type CompleteJob = Infer<typeof completeArgs.fields.jobs.element>;
 
@@ -20,6 +29,9 @@ const completeArgs = v.object({
       nonRetryable: v.optional(v.boolean()),
       // TODO: need to be careful about removing this field later
       runOnCompleteInline: v.optional(v.boolean()),
+      // A success value too large to pass inline, in file storage. The job
+      // owns the file: it's delivered to onComplete or deleted.
+      returnValueFileId: v.optional(v.id("_storage")),
     }),
   ),
 });
@@ -46,10 +58,12 @@ export async function completeHandler(
           console.warn(
             `[complete] ${job.workId} is done, but its work is gone`,
           );
+          await discardReturnValue(ctx, job);
           return null;
         }
         if (work.attempts !== job.attempt) {
           console.warn(`[complete] ${job.workId} mismatched attempt number`);
+          await discardReturnValue(ctx, job);
           return null;
         }
         return { job, work };
@@ -101,6 +115,10 @@ export async function completeHandler(
   const ourBatch = batches[0];
   assert(ourBatch);
 
+  // Shared by the inline callbacks below, which may read files.
+  let readBudget: Promise<FileBudget> | undefined;
+  const getReadBudget = () => (readBudget ??= fileReadBudget(ctx));
+
   await Promise.all(
     ourBatch.map(async ({ work, job }) => {
       work.attempts++;
@@ -111,6 +129,7 @@ export async function completeHandler(
         .unique();
       if (pendingCompletion) {
         console.warn(`[complete] ${job.workId} already in pendingCompletion`);
+        await discardReturnValue(ctx, job);
         return;
       }
       const maxAttempts = work.retryBehavior?.maxAttempts;
@@ -120,54 +139,20 @@ export async function completeHandler(
         !!maxAttempts &&
         work.attempts < maxAttempts;
       if (!retry) {
-        let scheduledId = undefined;
+        let delivery: Delivery = {};
         if (
           work.onComplete &&
           !work.onComplete.excludeKinds?.includes(job.runResult.kind)
         ) {
           try {
-            // Retrieve large context if stored separately
-            let context = work.onComplete.context;
-            if (context === undefined && work.payloadId) {
-              const payload = await ctx.db.get("payload", work.payloadId);
-              if (payload) {
-                context = payload.context;
-              }
-            }
-
-            const handle = work.onComplete.fnHandle as FunctionHandle<
-              "mutation",
-              OnCompleteArgs,
-              void
-            >;
-            const onCompleteArgs = {
-              workId: work._id,
-              context,
-              result: job.runResult,
-            };
-            if (job.runOnCompleteInline) {
-              try {
-                await ctx.runMutation(handle, onCompleteArgs);
-              } catch (e) {
-                console.error(
-                  `[complete] caught error while running onComplete inline for ${job.workId}, scheduling instead: ${e}`,
-                );
-                scheduledId = await ctx.scheduler.runAfter(
-                  0,
-                  handle,
-                  onCompleteArgs,
-                );
-              }
-            } else {
-              scheduledId = await ctx.scheduler.runAfter(
-                0,
-                handle,
-                onCompleteArgs,
-              );
-              console.debug(
-                `[complete] onComplete for ${job.workId} scheduled`,
-              );
-            }
+            delivery = await deliverOnComplete(
+              ctx,
+              console,
+              work,
+              work.onComplete,
+              job,
+              getReadBudget,
+            );
           } catch (e) {
             console.error(
               `[complete] error running onComplete for ${job.workId}`,
@@ -176,22 +161,27 @@ export async function completeHandler(
             // TODO: store failures in a table for later debugging
           }
         }
-        recordCompleted(console, work, job.runResult.kind, scheduledId);
+        recordCompleted(
+          console,
+          work,
+          job.runResult.kind,
+          delivery.scheduledId,
+        );
 
-        // Clean up any large data that was stored separately. Deleting a
-        // nonexistent doc throws; this cleanup must not fail the completion.
-        if (work.payloadId) {
-          try {
-            await ctx.db.delete("payload", work.payloadId);
-          } catch (e) {
-            console.warn(
-              `[complete] couldn't delete payload for ${job.workId}: ${e}`,
-            );
-          }
+        // Clean up any large data that was stored separately, except files
+        // handed to a scheduled onComplete.
+        await deletePayload(ctx, console, work, {
+          keepContextFile: delivery.keptContextFile,
+        });
+        if (!delivery.keptReturnValueFile) {
+          await discardReturnValue(ctx, job);
         }
 
         // This is the terminating state for work.
         await ctx.db.delete("work", job.workId);
+      } else {
+        // Only success values are stored in files, but don't leak one.
+        await discardReturnValue(ctx, job);
       }
       if (job.runResult.kind !== "canceled") {
         pendingCompletions.push({
@@ -227,7 +217,238 @@ function stripResult(result: RunResult): RunResult {
   return result;
 }
 
+async function discardReturnValue(ctx: MutationCtx, job: CompleteJob) {
+  if (job.returnValueFileId) await deleteFile(ctx, job.returnValueFileId);
+}
+
+/** How onComplete was dispatched, and which files a scheduled one took over. */
+type Delivery = {
+  scheduledId?: Id<"_scheduled_functions">;
+  keptContextFile?: boolean;
+  keptReturnValueFile?: boolean;
+};
+
+/** onComplete's args, with the context or return value possibly in files. */
+type OnCompleteSource = {
+  workId: Id<"work">;
+  context?: Value;
+  contextFileId?: Id<"_storage">;
+  result: RunResult;
+  returnValueFileId?: Id<"_storage">;
+};
+
+async function deliverOnComplete(
+  ctx: MutationCtx,
+  console: Logger,
+  work: Doc<"work">,
+  onComplete: NonNullable<Doc<"work">["onComplete"]>,
+  job: CompleteJob,
+  getReadBudget: () => Promise<FileBudget>,
+): Promise<Delivery> {
+  // Retrieve large context if stored separately. A context file is only read
+  // if the callback runs in this transaction.
+  let context: Value | undefined = onComplete.context;
+  if (context === undefined && work.payloadId && !work.contextFileId) {
+    const payload = await ctx.db.get("payload", work.payloadId);
+    if (payload) {
+      context = payload.context;
+    }
+  }
+  const handle = onComplete.fnHandle as FunctionHandle<
+    "mutation",
+    OnCompleteArgs,
+    void
+  >;
+  const source: OnCompleteSource = {
+    workId: work._id,
+    context,
+    contextFileId: work.contextFileId,
+    result: job.runResult,
+    returnValueFileId: job.returnValueFileId,
+  };
+  if (job.runOnCompleteInline) {
+    let onCompleteArgs: OnCompleteArgs | null = null;
+    try {
+      onCompleteArgs = await readOnCompleteArgs(
+        ctx,
+        console,
+        source,
+        getReadBudget,
+      );
+    } catch (e) {
+      console.warn(
+        `[complete] couldn't read onComplete args for ${job.workId}, scheduling instead: ${e}`,
+      );
+    }
+    if (onCompleteArgs) {
+      try {
+        await ctx.runMutation(handle, onCompleteArgs);
+        return {};
+      } catch (e) {
+        console.error(
+          `[complete] caught error while running onComplete inline for ${job.workId}, scheduling instead: ${e}`,
+        );
+      }
+    }
+  }
+  const delivery = await scheduleOnComplete(ctx, console, handle, source);
+  console.debug(`[complete] onComplete for ${job.workId} scheduled`);
+  return delivery;
+}
+
+/**
+ * Reads onComplete's args, including any files. Returns null if the files
+ * don't fit in what's left of this transaction's file read budget.
+ */
+async function readOnCompleteArgs(
+  ctx: MutationCtx,
+  console: Logger,
+  source: OnCompleteSource,
+  getReadBudget: () => Promise<FileBudget>,
+): Promise<OnCompleteArgs | null> {
+  const fileIds = [source.contextFileId, source.returnValueFileId].filter(
+    (id) => id !== undefined,
+  );
+  if (fileIds.length > 0) {
+    const [sizes, budget] = await Promise.all([
+      fileSizes(ctx, fileIds),
+      getReadBudget(),
+    ]);
+    const bytes = sizes.reduce<number>((sum, size) => sum + (size ?? 0), 0);
+    if (!budget.reserve(fileIds.length, bytes)) return null;
+  }
+  let context = source.context;
+  if (source.contextFileId) {
+    const stored = await readFileIfExists(ctx, source.contextFileId);
+    if (stored) {
+      context = stored.value;
+    } else {
+      console.error(
+        `[complete] onComplete context for ${source.workId} is missing`,
+      );
+    }
+  }
+  let result = source.result;
+  if (source.returnValueFileId) {
+    const stored = await readFileIfExists(ctx, source.returnValueFileId);
+    if (stored) {
+      result = { kind: "success", returnValue: stored.value };
+    } else {
+      const error = `Return value file ${source.returnValueFileId} is missing`;
+      console.error(`[complete] ${source.workId}: ${error}`);
+      result = { kind: "failed", error };
+    }
+  }
+  return { workId: source.workId, context, result };
+}
+
+/**
+ * Schedules onComplete. When its context or return value is in a file, or the
+ * return value is too large for scheduled function arguments, it schedules
+ * runOnComplete instead, which takes over the files.
+ */
+async function scheduleOnComplete(
+  ctx: MutationCtx,
+  console: Logger,
+  handle: FunctionHandle<"mutation", OnCompleteArgs, void>,
+  source: OnCompleteSource,
+): Promise<Delivery> {
+  const { workId, context, contextFileId } = source;
+  let { result, returnValueFileId } = source;
+  let spilledFileId: Id<"_storage"> | undefined;
+  if (!returnValueFileId && result.kind === "success") {
+    spilledFileId = await spillReturnValue(
+      ctx,
+      console,
+      result.returnValue as Value,
+    );
+    if (spilledFileId) {
+      returnValueFileId = spilledFileId;
+      result = { kind: "success", returnValue: null };
+    }
+  }
+  try {
+    if (!contextFileId && !returnValueFileId) {
+      return {
+        scheduledId: await ctx.scheduler.runAfter(0, handle, {
+          workId,
+          context,
+          result,
+        }),
+      };
+    }
+    const scheduledId = await ctx.scheduler.runAfter(
+      0,
+      internal.complete.runOnComplete,
+      {
+        fnHandle: handle,
+        workId,
+        result,
+        ...(contextFileId ? { contextFileId } : { context }),
+        ...(returnValueFileId ? { returnValueFileId } : {}),
+      },
+    );
+    return {
+      scheduledId,
+      keptContextFile: contextFileId !== undefined,
+      keptReturnValueFile: source.returnValueFileId !== undefined,
+    };
+  } catch (e) {
+    if (spilledFileId) await deleteFile(ctx, spilledFileId);
+    throw e;
+  }
+}
+
 export const complete = internalMutation({
   args: completeArgs,
   handler: completeHandler,
+});
+
+/**
+ * Runs an onComplete whose context or return value is in file storage, so
+ * neither is written into a scheduled function's arguments. It owns the files
+ * and deletes them whether or not the callback succeeds.
+ */
+export const runOnComplete = internalMutation({
+  args: {
+    fnHandle: v.string(),
+    workId: v.id("work"),
+    context: v.optional(v.any()),
+    contextFileId: v.optional(v.id("_storage")),
+    result: vResult,
+    returnValueFileId: v.optional(v.id("_storage")),
+  },
+  returns: v.null(),
+  handler: async (ctx, { fnHandle, ...source }) => {
+    const globals = await ctx.db.query("globals").unique();
+    const console = createLogger(globals?.logLevel);
+    try {
+      const onCompleteArgs = await readOnCompleteArgs(
+        ctx,
+        console,
+        source,
+        () => fileReadBudget(ctx),
+      );
+      if (onCompleteArgs) {
+        await ctx.runMutation(
+          fnHandle as FunctionHandle<"mutation", OnCompleteArgs, void>,
+          onCompleteArgs,
+        );
+      } else {
+        console.error(
+          `[complete] onComplete args for ${source.workId} are too large to read in one transaction, not running it`,
+        );
+      }
+    } catch (e) {
+      // Rethrowing would roll back deleting the files below.
+      console.error(
+        `[complete] error running onComplete for ${source.workId}`,
+        e,
+      );
+    }
+    for (const fileId of [source.contextFileId, source.returnValueFileId]) {
+      if (fileId) await deleteFile(ctx, fileId);
+    }
+    return null;
+  },
 });
