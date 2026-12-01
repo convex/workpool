@@ -75,7 +75,7 @@
     "convex-helpers": "^0.1.94"
   },
   "devDependencies": {
-    "@changesets/changelog-github": "1.0.1",
+    "@changesets/changelog-github": "2.0.0",
     "@changesets/cli": "3.1.0",
     "@convex-dev/eslint-plugin": "6.0.0",
     "@convex-dev/static-hosting": "0.2.2",
