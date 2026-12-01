@@ -151,7 +151,11 @@ const config = { maxParallelism: MAX_PARALLELISM, logLevel: "ERROR" } as const;
 async function enqueue(
   t: T,
   name: string,
-  opts: { runAt?: number; maxAttempts?: number } = {},
+  opts: {
+    runAt?: number;
+    maxAttempts?: number;
+    completeTransactionally?: boolean;
+  } = {},
 ) {
   const h = await handles(t);
   return t.mutation(api.lib.enqueue, {
@@ -159,6 +163,7 @@ async function enqueue(
     fnName: name,
     fnArgs: { name },
     fnType: "mutation",
+    completeTransactionally: opts.completeTransactionally,
     runAt: opts.runAt ?? Date.now(),
     config,
     onComplete: { fnHandle: h.onComplete, context: name },
@@ -239,6 +244,26 @@ describe("lost completion", () => {
     mostCompleting = 0;
   });
   afterEach(() => vi.useRealTimers());
+
+  it("recovers a lost failure completion for a transactional mutation", async () => {
+    const t = setup();
+    userFailures = 1;
+    const id = await enqueue(t, "A", { completeTransactionally: true });
+    completeFaults.set(id, 1);
+    await drive(t, 10 * MINUTE);
+
+    const letters = await deadLetters(t);
+    expect(letters).toHaveLength(1);
+    expect(letters[0]).toMatchObject({ workId: id, resultAvailable: true });
+    expect((await internalState(t))?.running).toEqual([]);
+    expect(onCompleteRan).not.toHaveBeenCalled();
+
+    await t.mutation(internal.deadLetter.retry, { id: letters[0]!.id });
+    await drive(t, 10 * SECOND);
+    expect(onCompleteRan.mock.calls).toEqual([["A", "failed"]]);
+    expect(userRan).toHaveBeenCalledTimes(1);
+    await expectFinished(t, id);
+  });
 
   it("dead-letters a failed completion without re-running the mutation", async () => {
     const t = setup();

@@ -16,7 +16,8 @@ import {
 import { failedResult, isNonRetryableError } from "./errors.js";
 import { createLogger, type Logger, logLevel } from "./logging.js";
 import type { RunResult } from "./shared.js";
-import type { CompleteJob } from "./complete.js";
+import { completeHandler, type CompleteJob } from "./complete.js";
+import { completionTransactionLimits } from "./limits.js";
 import { assert } from "convex-helpers";
 
 const commonRunArgs = {
@@ -39,11 +40,21 @@ export const runMutationWrapper = internalMutation({
     payloadId: v.optional(v.id("payload")),
     fnArgs: v.optional(v.record(v.string(), v.any())),
     fnType: v.union(v.literal("query"), v.literal("mutation")),
+    completeTransactionally: v.optional(v.boolean()),
     logLevel,
     attempt: v.number(),
   },
   handler: async (ctx, { workId, attempt, ...args }) => {
     const console = createLogger(args.logLevel);
+
+    if (args.completeTransactionally) {
+      assert(
+        args.fnType === "mutation",
+        "Only mutations can complete transactionally",
+      );
+      const work = await ctx.db.get("work", workId);
+      if (!work || work.attempts !== attempt) return;
+    }
 
     let fnArgs = args.fnArgs;
     if (!fnArgs) {
@@ -57,7 +68,13 @@ export const runMutationWrapper = internalMutation({
     try {
       const returnValue = await (args.fnType === "query"
         ? ctx.runQuery(args.fnHandle as FunctionHandle<"query">, fnArgs)
-        : ctx.runMutation(args.fnHandle as FunctionHandle<"mutation">, fnArgs));
+        : ctx.runMutation(
+            args.fnHandle as FunctionHandle<"mutation">,
+            fnArgs,
+            args.completeTransactionally
+              ? { transactionLimits: await completionTransactionLimits(ctx) }
+              : undefined,
+          ));
       job = { workId, runResult: { kind: "success", returnValue }, attempt };
     } catch (e: unknown) {
       console.error(e);
@@ -68,17 +85,23 @@ export const runMutationWrapper = internalMutation({
         nonRetryable: isNonRetryableError(e),
       };
     }
-    // Scheduling stays outside the try: if it throws, the wrapper fails and
-    // the work's writes roll back, so recovery can safely treat it as failed.
-    // NOTE: we could run the `complete` handler here, but we want it to be a
-    // separate transaction to reduce the window for OCCs.
+
+    if (args.completeTransactionally && job.runResult.kind === "success") {
+      // A callback or bookkeeping error must roll back the work as well.
+      await completeHandler(
+        ctx,
+        { jobs: [job] },
+        { transactionalSuccess: true },
+      );
+      return;
+    }
+
+    // Scheduling failures must escape the wrapper so its writes roll back.
     const completionId = await ctx.scheduler.runAfter(
       0,
       internal.complete.complete,
       { jobs: [job] },
     );
-    // Record the completion with the committed work, so recovery checks the
-    // completion instead of the work, which isn't safe to run again.
     const work = await ctx.db.get("work", workId);
     if (work?.attempts === attempt) {
       await ctx.db.patch("work", workId, { completionId });
