@@ -22,9 +22,11 @@ import {
   DEFAULT_MAX_PARALLELISM,
   fromSegment,
   fromTimestamp,
+  MAX_DELAY_MS,
   toSegment,
   toTimestamp,
   WORKER_NAME,
+  YEAR,
 } from "./shared.js";
 
 const SECOND = 1000;
@@ -760,6 +762,24 @@ describe("loop", () => {
       expect(o.running.map((r) => r.workId)).toEqual([workId]);
     });
 
+    it("caps a legacy start past the timestamp range", async () => {
+      await initialize();
+      // A retry an earlier version queued with an unbounded backoff.
+      const workId = await enqueueLegacyWork(Date.now() + 1_000 * YEAR);
+      const laterId = await enqueueLegacyWork(Date.now());
+
+      await runLoop(); // upgrade
+      await runLoop();
+
+      const o = await observe();
+      expect(o.running.map((r) => r.workId)).toEqual([laterId]);
+      expect(o.pendingStart.map((p) => p.workId)).toEqual([workId]);
+      const delayMs =
+        fromTimestamp(o.pendingStart[0].segment as bigint) - Date.now();
+      expect(delayMs).toBeGreaterThan(MAX_DELAY_MS - SECOND);
+      expect(delayMs).toBeLessThan(MAX_DELAY_MS + SECOND);
+    });
+
     it("reports work that predates the pendingStartId pointer as pending", async () => {
       await initialize();
       const workId = await enqueueLegacyWork(Date.now() + 100 * SECOND);
@@ -915,6 +935,76 @@ describe("loop", () => {
       const work = await t.run(async (ctx) => ctx.db.get("work", workId));
       expect(work?.canceled).toBe(true);
     });
+
+    // The backoff after failed attempt n (from 0) is MINUTE * 2^n, +/-50%:
+    // ~16 years at 23, past the scheduler's 5-year limit, and ~1,000 years at
+    // 29, past what a timestamp can hold.
+    const longSchedule = { maxAttempts: 40, initialBackoffMs: MINUTE, base: 2 };
+    it.each([
+      {
+        name: "past the scheduler's limit",
+        attempts: 23,
+        initialBackoffMs: MINUTE,
+      },
+      {
+        name: "past the timestamp range",
+        attempts: 29,
+        initialBackoffMs: MINUTE,
+      },
+      { name: "that's infinite", attempts: 0, initialBackoffMs: Infinity },
+    ])(
+      "caps a backoff $name and keeps starting other work",
+      async ({ attempts, initialBackoffMs }) => {
+        await initialize();
+        const workId = await enqueueWork({
+          retryBehavior: { ...longSchedule, initialBackoffMs },
+        });
+        await runLoop();
+        await t.run((ctx) => ctx.db.patch("work", workId, { attempts }));
+        await simulateCompletion(
+          workId,
+          { kind: "failed", error: "boom" },
+          attempts,
+        );
+        const laterId = await enqueueWork();
+
+        await runLoop();
+
+        const o = await observe();
+        expect(o.running.map((r) => r.workId)).toEqual([laterId]);
+        const retry = o.pendingStart.find((p) => p.workId === workId);
+        assert(retry);
+        const delayMs = fromTimestamp(retry.segment as bigint) - Date.now();
+        expect(delayMs).toBeGreaterThan(MAX_DELAY_MS - SECOND);
+        expect(delayMs).toBeLessThan(MAX_DELAY_MS + SECOND);
+        expect(await statusOf(workId)).toEqual({
+          state: "pending",
+          previousAttempts: attempts + 1,
+        });
+      },
+    );
+
+    it.each([
+      { name: "NaN", initialBackoffMs: NaN },
+      { name: "negative", initialBackoffMs: -MINUTE },
+    ])(
+      "retries right away when the backoff is $name",
+      async ({ initialBackoffMs }) => {
+        await initialize();
+        const workId = await enqueueWork({
+          retryBehavior: { maxAttempts: 3, initialBackoffMs, base: 2 },
+        });
+        await runLoop();
+        await simulateCompletion(workId, { kind: "failed", error: "boom" }, 0);
+
+        await runLoop(); // queues the retry
+        await runLoop();
+
+        const o = await observe();
+        expect(o.pendingStart).toHaveLength(0);
+        expect(o.running.map((r) => r.workId)).toEqual([workId]);
+      },
+    );
   });
 
   // ────────────────────────────────────────────────────────────────────
@@ -1063,6 +1153,16 @@ describe("loop", () => {
       });
       assert(result.kind === "idle");
       expect(result.timeoutMs).toBeGreaterThan(0);
+    });
+
+    it("caps the idle timeout for a start past the scheduler's limit", async () => {
+      await initialize();
+      // As an earlier version could write it, from an unbounded retry backoff.
+      await enqueueWork({}, { segment: toTimestamp(Date.now() + 10 * YEAR) });
+
+      const result = await runLoop();
+      assert(result.kind === "idle");
+      expect(result.timeoutMs).toBe(MAX_DELAY_MS);
     });
 
     it("sweeps near-future work once, then idles until it's due", async () => {
