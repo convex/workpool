@@ -312,6 +312,9 @@ Check out the [docstrings](./src/client/index.ts), but notable options include:
   workflows.
 - `retryActionsByDefault`: Whether to retry actions that fail by default.
 - `defaultRetryBehavior`: The default retry behavior for enqueued actions.
+- `logLevel`: How verbose the workpool's logging is (`DEBUG`, `TRACE`, `INFO`,
+  `REPORT`, `WARN`, or `ERROR`). See [below](#setting-the-log-level) for how to
+  override it without a code change.
 
 You can override the retry behavior per-call with the `retry` option.
 
@@ -320,9 +323,46 @@ it at runtime by calling
 `ctx.runMutation(components.myWorkpool.config.update, { maxParallelism: 20 })`
 (you can also call the function with `npx convex run` or the dashboard) This can
 be useful for dynamic scaling of the workpool, and also setting it to 0 to pause
-work. If specified on the Workpool class, it will update on each call to enqueue
-or cancel. Tip: you can create the Workpool class at runtime based on a dynamic
+work. If specified on the Workpool class, it will update on each call to
+`enqueue*`. Tip: you can create the Workpool class at runtime based on a dynamic
 value, such as an environment variable.
+
+#### Setting the log level
+
+The workpool component has log levels configurable via an optional env variable.
+The default is `REPORT` which periodically prints stats about the Workpool. If
+you want per-job stats emitted, use `INFO`.
+
+If set, it takes precedence over the deprecated `logLevel` argument passed via
+the client.
+
+```ts
+// convex/convex.config.ts (your app)
+import { defineApp } from "convex/server";
+import workpool from "@convex-dev/workpool/convex.config.js";
+
+const app = defineApp();
+app.use(workpool, { env: { LOG_LEVEL: "DEBUG" } });
+export default app;
+```
+
+To turn on verbose logging in production without redeploying, you can bind it to
+one of your app's own env vars:
+
+```ts
+// convex/convex.config.ts
+import { defineApp } from "convex/server";
+import workpool from "@convex-dev/workpool/convex.config.js";
+
+const app = defineApp({
+  env: { WORKPOOL_LOG_LEVEL: vLogLevel },
+});
+app.use(workpool, {
+  name: "myWorkpool",
+  env: { LOG_LEVEL: app.env.WORKPOOL_LOG_LEVEL },
+});
+export default app;
+```
 
 ### Options for enqueueing work
 

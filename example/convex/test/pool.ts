@@ -7,7 +7,7 @@ import {
   enqueue as enqueueOld,
   enqueueBatch as enqueueBatchOld,
 } from "@convex-dev/workpool-old";
-import { ActionCtx, MutationCtx } from "../_generated/server";
+import { ActionCtx, env, MutationCtx } from "../_generated/server";
 
 export const POOL_KINDS = ["new", "old"] as const;
 export type PoolKind = (typeof POOL_KINDS)[number];
@@ -35,7 +35,10 @@ export function makePool(
   opts: { maxParallelism: number },
 ): Workpool {
   if (kind === "new") return new Workpool(components.testWorkpool, opts);
-  return new OldWorkpool(components.oldWorkpool, opts) as Workpool;
+  return new OldWorkpool(components.oldWorkpool, {
+    ...opts,
+    logLevel: env.WORKPOOL_LOG_LEVEL,
+  }) as Workpool;
 }
 
 export function getComponent(kind: PoolKind) {

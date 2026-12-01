@@ -147,7 +147,6 @@ const { internal, createTest } = app.defineModules({ callbacks: fixtures });
 const refs = internal.callbacks;
 const pool = new Workpool(app.components.workpool, {
   maxParallelism: 3,
-  logLevel: "ERROR",
 });
 const retries = { maxAttempts: 3, initialBackoffMs: 1, base: 2 };
 type Kind = "action" | "mutation" | "query";
