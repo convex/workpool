@@ -655,6 +655,29 @@ describe("lost completion", () => {
     expect(result).toBe(completionId);
   });
 
+  it("gives up on a legacy completion behind too many newer scheduled functions", async () => {
+    const t = setup();
+    const { result } = await searchAfterSetup(t, async (ctx) => {
+      const workId = await insertWork(ctx);
+      await ctx.scheduler.runAfter(HOUR, internal.complete.complete, {
+        jobs: [
+          {
+            workId,
+            runResult: { kind: "success", returnValue: null },
+            attempt: 0,
+          },
+        ],
+      });
+      // Unrelated records created later in the window, which the search
+      // reads first.
+      for (let i = 0; i < 600; i++) {
+        await ctx.scheduler.runAfter(HOUR, internal.loop.updateRunStatus, {});
+      }
+      return workId;
+    });
+    expect(result).toBe("truncated");
+  });
+
   it("stops a legacy search at the read budget", async () => {
     const t = setup();
     const big = "x".repeat(Math.ceil(RECOVERY_READ_BUDGET / 4));
