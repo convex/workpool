@@ -281,9 +281,11 @@ export const recoverLegacy = internalMutation({
         skip("already finished, completing or retried");
         continue;
       }
-      // Only a mutation or query wrapper schedules its own completion; an
-      // action's completion is handled by `completeInline` in worker.ts.
-      // A failed or canceled wrapper is handled by `recover`.
+      // Only a mutation or query wrapper always schedules its own
+      // completion. `runBatch` schedules one only when its inline completion
+      // fails, and older versions didn't record it, so a `runBatch` job stuck
+      // that way isn't repaired here. A failed or canceled wrapper is handled
+      // by `recover`.
       if (
         scheduled.state.kind !== "success" ||
         !scheduled.name.endsWith("runMutationWrapper")
