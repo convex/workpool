@@ -4,44 +4,70 @@
  * from the dashboard: retry runs the completion again from the result the
  * scheduler stored, and discard deletes the work without running onComplete.
  */
-import { v } from "convex/values";
+import { getConvexSize, v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server.js";
 import type { MutationCtx } from "./_generated/server.js";
-import type { Doc } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { type CompleteJob, completeHandler } from "./complete.js";
+import { RECOVERY_READ_BUDGET } from "./recovery.js";
 
+/**
+ * A page of dead-lettered work, oldest first. Pass `continueCursor` back as
+ * `cursor` for the next page. Checking that a result is still available
+ * reads the stored completion, which can be large, so once a page has read
+ * RECOVERY_READ_BUDGET bytes the rest of it reports `resultAvailable` as
+ * undefined.
+ */
 export const list = internalQuery({
-  args: { limit: v.optional(v.number()) },
-  returns: v.array(
-    v.object({
-      id: v.id("deadLetter"),
-      workId: v.id("work"),
-      fnName: v.optional(v.string()),
-      attempt: v.number(),
-      error: v.string(),
-      deadLetteredAt: v.number(),
-      resultAvailable: v.boolean(),
-    }),
-  ),
-  handler: async (ctx, { limit }) => {
-    const letters = await ctx.db.query("deadLetter").take(limit ?? 100);
-    return Promise.all(
-      letters.map(async (letter) => {
-        const work = await ctx.db.get("work", letter.workId);
-        const completion = letter.completionId
-          ? await ctx.db.system.get("_scheduled_functions", letter.completionId)
-          : null;
-        return {
-          id: letter._id,
-          workId: letter.workId,
-          fnName: work?.fnName,
-          attempt: letter.attempt,
-          error: letter.error,
-          deadLetteredAt: letter._creationTime,
-          resultAvailable: !!completion && !!findJob(completion, letter),
-        };
+  args: {
+    cursor: v.optional(v.union(v.string(), v.null())),
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    page: v.array(
+      v.object({
+        id: v.id("deadLetter"),
+        workId: v.id("work"),
+        fnName: v.optional(v.string()),
+        attempt: v.number(),
+        error: v.string(),
+        deadLetteredAt: v.number(),
+        resultAvailable: v.optional(v.boolean()),
       }),
-    );
+    ),
+    continueCursor: v.string(),
+    isDone: v.boolean(),
+  }),
+  handler: async (ctx, { cursor, limit }) => {
+    const { page, continueCursor, isDone } = await ctx.db
+      .query("deadLetter")
+      .paginate({ cursor: cursor ?? null, numItems: limit ?? 100 });
+    let bytes = 0;
+    const result = [];
+    for (const letter of page) {
+      const work = await ctx.db.get("work", letter.workId);
+      let resultAvailable: boolean | undefined = false;
+      if (bytes >= RECOVERY_READ_BUDGET) {
+        resultAvailable = undefined;
+      } else if (letter.completionId) {
+        const completion = await ctx.db.system.get(
+          "_scheduled_functions",
+          letter.completionId,
+        );
+        bytes += completion ? getConvexSize(completion) : 0;
+        resultAvailable = !!completion && !!findJob(completion, letter);
+      }
+      result.push({
+        id: letter._id,
+        workId: letter.workId,
+        fnName: work?.fnName,
+        attempt: letter.attempt,
+        error: letter.error,
+        deadLetteredAt: letter._creationTime,
+        resultAvailable,
+      });
+    }
+    return { page: result, continueCursor, isDone };
   },
 });
 
@@ -70,14 +96,18 @@ export const retry = internalMutation({
         `The result for work ${work._id} is no longer available; discard it instead`,
       );
     }
+    // Recovery's pendingCompletion frees the slot. If the main loop hasn't
+    // handled it yet, this completion's pendingCompletion takes its place, so
+    // the slot is still freed and completeHandler doesn't skip the job.
+    const marker = await pendingCompletionFor(ctx, work._id);
+    if (marker) {
+      await ctx.db.delete("pendingCompletion", marker._id);
+    }
     await completeHandler(ctx, { jobs: [job] });
-    // The work holds no slot, so the main loop only needs to hear about a
-    // retry.
-    const pendingCompletion = await ctx.db
-      .query("pendingCompletion")
-      .withIndex("workId", (q) => q.eq("workId", work._id))
-      .unique();
-    if (pendingCompletion && !pendingCompletion.retry) {
+    // Otherwise the work holds no slot, so the main loop only needs to hear
+    // about a retry.
+    const pendingCompletion = await pendingCompletionFor(ctx, work._id);
+    if (!marker && pendingCompletion && !pendingCompletion.retry) {
       await ctx.db.delete("pendingCompletion", pendingCompletion._id);
     }
     return null;
@@ -101,6 +131,13 @@ export const discard = internalMutation({
     return null;
   },
 });
+
+function pendingCompletionFor(ctx: MutationCtx, workId: Id<"work">) {
+  return ctx.db
+    .query("pendingCompletion")
+    .withIndex("workId", (q) => q.eq("workId", workId))
+    .unique();
+}
 
 /** The dead-lettered work, unless it has since moved on. */
 async function currentWork(ctx: MutationCtx, letter: Doc<"deadLetter">) {

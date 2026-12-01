@@ -310,8 +310,9 @@ export const recoverLegacy = internalMutation({
         console.error(
           `${preamble} succeeded but its completion is gone; dead-lettering it`,
         );
-        await deadLetter(ctx, work, undefined, "completion not found");
-        result.resultGone++;
+        if (await deadLetter(ctx, work, undefined, "completion not found")) {
+          result.resultGone++;
+        }
         continue;
       }
       console.warn(`${preamble} tracking its lost completion ${legacy}`);
@@ -369,8 +370,7 @@ async function recoverCompletion(
   console.error(
     `${preamble} completion ${completionId} failed (${error}); dead-lettering it`,
   );
-  await deadLetter(ctx, work, completion ? completionId : undefined, error);
-  return true;
+  return deadLetter(ctx, work, completion ? completionId : undefined, error);
 }
 
 /**
@@ -383,7 +383,18 @@ async function deadLetter(
   work: Doc<"work">,
   completionId: Id<"_scheduled_functions"> | undefined,
   error: string,
-) {
+): Promise<boolean> {
+  // A delayed `recover` can reach this work again after the main loop has
+  // handled the first one's pendingCompletion.
+  const existing = await ctx.db
+    .query("deadLetter")
+    .withIndex("workId", (q) =>
+      q.eq("workId", work._id).eq("attempt", work.attempts),
+    )
+    .first();
+  if (existing) {
+    return false;
+  }
   await ctx.db.insert("deadLetter", {
     workId: work._id,
     attempt: work.attempts,
@@ -396,6 +407,7 @@ async function deadLetter(
     runResult: { kind: "failed", error: `Completion failed: ${error}` },
     retry: false,
   });
+  return true;
 }
 
 type ScheduledDoc = SystemDataModel["_scheduled_functions"]["document"];

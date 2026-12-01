@@ -16,6 +16,6 @@ Jobs already stuck from an earlier version stay stuck until you run
 after upgrading, which sends them to the dead-letter queue.
 
 Canceled work that hasn't started now completes through the queue, so each
-canceled job's onComplete takes a slot and many cancels stay within
+canceled job's completion takes a slot and many cancels stay within
 `maxParallelism`. Canceled work scheduled for later completes as soon as a slot
 is free.

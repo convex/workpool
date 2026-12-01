@@ -112,7 +112,7 @@ export default defineSchema({
     // scheduler keeps the record. Absent if the record was already gone.
     completionId: v.optional(v.id("_scheduled_functions")),
     error: v.string(),
-  }).index("workId", ["workId"]),
+  }).index("workId", ["workId", "attempt"]),
 
   // Store large data separately to avoid document size limits
   payload: defineTable({

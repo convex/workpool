@@ -201,7 +201,30 @@ async function expectFinished(t: T, ...ids: Id<"work">[]) {
 }
 
 async function deadLetters(t: T) {
-  return t.query(internal.deadLetter.list, {});
+  return (await t.query(internal.deadLetter.list, {})).page;
+}
+
+/**
+ * Runs `recover` on the given running entries now (by default, the current
+ * ones), as the main loop would once they're old enough.
+ */
+async function recoverNow(
+  t: T,
+  running?: {
+    workId: Id<"work">;
+    scheduledId: Id<"_scheduled_functions">;
+    started: number;
+  }[],
+) {
+  running ??= (await internalState(t))!.running;
+  await t.mutation(internal.recovery.recover, {
+    jobs: running.map(({ workId, scheduledId, started }) => ({
+      workId,
+      scheduledId,
+      started,
+      attempt: 0,
+    })),
+  });
 }
 
 describe("lost completion", () => {
@@ -269,6 +292,77 @@ describe("lost completion", () => {
     expect(onCompleteRan.mock.calls).toEqual([["A", "success"]]);
     await expectFinished(t, a);
     expect(await deadLetters(t)).toEqual([]);
+  });
+
+  it("retries a dead letter before the main loop frees its slot", async () => {
+    const t = setup();
+    const a = await enqueue(t, "A");
+    completeFaults.set(a, 1);
+    await drive(t, 10 * SECOND);
+    const b = await enqueue(t, "B");
+
+    // Recovery dead-letters A, and it's retried before the main loop has
+    // handled the pendingCompletion that frees A's slot.
+    await recoverNow(t);
+    const [letter] = await deadLetters(t);
+    await t.mutation(internal.deadLetter.retry, { id: letter!.id });
+
+    await drive(t, 10 * SECOND);
+    expect(onCompleteRan.mock.calls).toEqual([
+      ["A", "success"],
+      ["B", "success"],
+    ]);
+    await expectFinished(t, a, b);
+    expect(await deadLetters(t)).toEqual([]);
+  });
+
+  it("dead-letters work once when a delayed recover reaches it again", async () => {
+    const t = setup();
+    const a = await enqueue(t, "A");
+    completeFaults.set(a, 1);
+    await drive(t, 10 * SECOND);
+    const running = (await internalState(t))!.running;
+
+    await recoverNow(t);
+    await drive(t, 10 * SECOND);
+    expect((await internalState(t))!.running).toEqual([]);
+    // A second recover for the same job, sent before the first committed.
+    await recoverNow(t, running);
+
+    expect((await deadLetters(t)).map((d) => d.workId)).toEqual([a]);
+    expect((await internalState(t))!.running).toEqual([]);
+  });
+
+  it("stops reading stored results when listing past the read budget", async () => {
+    const t = setup();
+    const big = "x".repeat(Math.ceil(RECOVERY_READ_BUDGET / 2));
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 3; i++) {
+        const workId = await insertWork(ctx);
+        const completionId = await ctx.scheduler.runAfter(
+          HOUR,
+          internal.complete.complete,
+          {
+            jobs: [
+              {
+                workId,
+                runResult: { kind: "success", returnValue: big },
+                attempt: 0,
+              },
+            ],
+          },
+        );
+        await ctx.db.insert("deadLetter", {
+          workId,
+          attempt: 0,
+          completionId,
+          error: "injected",
+        });
+      }
+    });
+    const { page, isDone } = await t.query(internal.deadLetter.list, {});
+    expect(page.map((d) => d.resultAvailable)).toEqual([true, true, undefined]);
+    expect(isDone).toBe(true);
   });
 
   it("discards a dead letter without running its onComplete", async () => {
