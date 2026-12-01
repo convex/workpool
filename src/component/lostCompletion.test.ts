@@ -362,9 +362,12 @@ describe("lost completion", () => {
   it("retries a dead letter before the main loop frees its slot", async () => {
     const t = setup();
     const a = await enqueue(t, "A");
-    completeFaults.set(a, 1);
+    // Two failures: A's completion, then the one rerun recovery gives it.
+    completeFaults.set(a, 2);
     await drive(t, 10 * SECOND);
     const b = await enqueue(t, "B");
+    await recoverNow(t);
+    await drive(t, 10 * SECOND);
 
     // Recovery dead-letters A, and it's retried before the main loop has
     // handled the pendingCompletion that frees A's slot.
@@ -384,9 +387,12 @@ describe("lost completion", () => {
   it("dead-letters work once when a delayed recover reaches it again", async () => {
     const t = setup();
     const a = await enqueue(t, "A");
-    completeFaults.set(a, 1);
+    // Two failures: A's completion, then the one rerun recovery gives it.
+    completeFaults.set(a, 2);
     await drive(t, 10 * SECOND);
     const running = (await internalState(t))!.running;
+    await recoverNow(t);
+    await drive(t, 10 * SECOND);
 
     await recoverNow(t);
     await drive(t, 10 * SECOND);
