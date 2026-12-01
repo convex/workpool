@@ -189,12 +189,23 @@ export const status = v.union(
 );
 export type Status = Infer<typeof status>;
 
+/**
+ * How far ahead work may be scheduled, leaving room under the scheduler's
+ * 5-year limit.
+ */
+export const MAX_DELAY_MS = 4 * YEAR;
+
+/** Bound a delay to [0, MAX_DELAY_MS], treating NaN as no delay. */
+export function boundDelay(ms: number): number {
+  return ms > 0 ? Math.min(ms, MAX_DELAY_MS) : 0;
+}
+
 export function boundScheduledTime(ms: number, console: Logger): number {
   if (ms < Date.now() - YEAR) {
     console.error("scheduled time is too old, defaulting to now", ms);
     return Date.now();
   }
-  if (ms > Date.now() + 4 * YEAR) {
+  if (ms > Date.now() + MAX_DELAY_MS) {
     console.error(
       "scheduled time is too far in the future, defaulting to 1 year from now",
       ms,
