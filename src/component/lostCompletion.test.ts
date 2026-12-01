@@ -12,6 +12,7 @@ import batchWorker from "@convex-dev/batch-worker/test";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import {
+  action,
   internalMutation,
   mutation,
   type MutationCtx,
@@ -120,6 +121,13 @@ function setup() {
           return name;
         },
       }),
+      act: action({
+        args: { name: v.string() },
+        handler: async (_ctx, { name }) => {
+          userRan(name, userRan.mock.calls.length);
+          return name;
+        },
+      }),
       onComplete: mutation({
         args: { workId: v.string(), context: v.any(), result: vResult },
         handler: async (_ctx, args) => {
@@ -140,6 +148,9 @@ async function handles(t: T) {
     work: await createFunctionHandle(
       makeFunctionReference<"mutation">("userFns:work"),
     ),
+    act: await createFunctionHandle(
+      makeFunctionReference<"action">("userFns:act"),
+    ),
     onComplete: await createFunctionHandle(
       makeFunctionReference<"mutation">("userFns:onComplete"),
     ),
@@ -151,14 +162,14 @@ const config = { maxParallelism: MAX_PARALLELISM, logLevel: "ERROR" } as const;
 async function enqueue(
   t: T,
   name: string,
-  opts: { runAt?: number; maxAttempts?: number } = {},
+  opts: { runAt?: number; maxAttempts?: number; action?: boolean } = {},
 ) {
   const h = await handles(t);
   return t.mutation(api.lib.enqueue, {
-    fnHandle: h.work,
+    fnHandle: opts.action ? h.act : h.work,
     fnName: name,
     fnArgs: { name },
-    fnType: "mutation",
+    fnType: opts.action ? "action" : "mutation",
     runAt: opts.runAt ?? Date.now(),
     config,
     onComplete: { fnHandle: h.onComplete, context: name },
@@ -249,6 +260,39 @@ describe("lost completion", () => {
     expect(userRan.mock.calls.map(([name]) => name)).toEqual(["A", "B"]);
     await expectFinished(t, a, b);
     expect(await deadLetters(t)).toEqual([]);
+  });
+
+  it("dead-letters an action whose inline and fallback completions both fail", async () => {
+    const t = setup();
+    const a = await enqueue(t, "A", { action: true });
+    // The first failure is `runBatch` completing inline; the second is the
+    // `complete` that `scheduleCompletion` schedules as the fallback.
+    completeFaults.set(a, 2);
+    const b = await enqueue(t, "B");
+
+    await drive(t, 10 * MINUTE);
+
+    // A ran once; its slot was freed for B and it waits in the dead letters.
+    expect(userRan.mock.calls.map(([name]) => name)).toEqual(["A", "B"]);
+    expect(onCompleteRan.mock.calls).toEqual([["B", "success"]]);
+    await expectFinished(t, b);
+    const [letter, ...rest] = await deadLetters(t);
+    expect(rest).toEqual([]);
+    expect(letter).toMatchObject({
+      workId: a,
+      attempt: 0,
+      resultAvailable: true,
+    });
+
+    // Retrying it runs onComplete with the action's stored result.
+    await t.mutation(internal.deadLetter.retry, { id: letter!.id });
+    await drive(t, 10 * SECOND);
+    expect(onCompleteRan.mock.calls).toEqual([
+      ["B", "success"],
+      ["A", "success"],
+    ]);
+    expect(userRan.mock.calls.map(([name]) => name)).toEqual(["A", "B"]);
+    await expectFinished(t, a, b);
   });
 
   it("keeps the retry policy when a dead letter is retried", async () => {
