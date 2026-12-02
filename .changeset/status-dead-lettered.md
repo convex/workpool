@@ -1,5 +1,5 @@
 ---
-"@convex-dev/workpool": minor
+"@convex-dev/workpool": patch
 ---
 
 `status` reports dead-lettered work as
