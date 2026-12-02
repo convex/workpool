@@ -252,11 +252,14 @@ export const getStatus = query({
 
 The status will be one of:
 
-- `{ kind: "pending"; previousAttempts: number }`: The function has not started
+- `{ state: "pending"; previousAttempts: number }`: The function has not started
   yet.
-- `{ kind: "running"; previousAttempts: number }`: The function is currently
+- `{ state: "running"; previousAttempts: number }`: The function is currently
   running.
-- `{ kind: "finished" }`: The function has succeeded, failed, or been canceled.
+- `{ state: "finished" }`: The function has succeeded, failed, or been canceled.
+- `{ state: "deadLettered"; previousAttempts: number; error: string }`: The
+  function finished, but recording its result failed twice, so its `onComplete`
+  hasn't run. See [Dead-lettered work](#dead-lettered-work).
 
 To get the result of your function, you can either write to the database from
 within your function, call or schedule another function from there, or use the
@@ -265,6 +268,31 @@ within your function, call or schedule another function from there, or use the
 If a job throws a `ConvexError`, its failed result also includes `errorData`,
 containing the original `ConvexError.data`. The `error` string remains available
 for logging. Ordinary errors and older recorded failures have no `errorData`.
+
+### Dead-lettered work
+
+After a job runs, the workpool records its result and schedules its `onComplete`
+in a separate step. If that step fails, recovery runs it once more. If it fails
+again, the job moves to a dead-letter queue: it frees its slot in the pool,
+`status` reports `deadLettered`, and its `onComplete` doesn't run until you
+decide what to do with it. The job itself isn't run again.
+
+From the dashboard or the CLI, replacing `workpool` with the name of your
+component instance:
+
+```sh
+# List dead-lettered work, a page at a time.
+npx convex run --component workpool deadLetter:list
+# Record its result and run its onComplete, or retry it if its result calls
+# for a retry.
+npx convex run --component workpool deadLetter:retry '{"id": "..."}'
+# Delete it without running its onComplete.
+npx convex run --component workpool deadLetter:discard '{"id": "..."}'
+```
+
+`retry` needs the result the scheduler stored with the failed step. Once the
+scheduler has dropped that record, `list` reports `resultAvailable: false` and
+only `discard` works.
 
 ## Get started
 

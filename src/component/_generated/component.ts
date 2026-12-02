@@ -119,7 +119,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { id: string },
         | { previousAttempts: number; state: "pending" }
         | { previousAttempts: number; state: "running" }
-        | { state: "finished" },
+        | { state: "finished" }
+        | { error: string; previousAttempts: number; state: "deadLettered" },
         Name
       >;
       statusBatch: FunctionReference<
@@ -130,6 +131,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           | { previousAttempts: number; state: "pending" }
           | { previousAttempts: number; state: "running" }
           | { state: "finished" }
+          | { error: string; previousAttempts: number; state: "deadLettered" }
         >,
         Name
       >;
