@@ -13,8 +13,9 @@ then run `deadLetter:retry` or `deadLetter:discard` with its `id`, replacing
 
 Mutation jobs already stuck from an earlier version stay stuck until you run
 `npx convex run --component workpool recovery:recoverLegacyCompletions` once
-after upgrading. It finds each job's lost completion and runs it once more, the
-same way. A job whose completion can't be found goes to the dead-letter queue.
+after upgrading. It finds each job's lost completion and, if it failed or was
+canceled, runs it once more the same way. A job whose completion can't be found
+goes to the dead-letter queue.
 
 Canceled work that hasn't started now completes through the queue, so each
 canceled job's completion takes a slot and many cancels stay within
