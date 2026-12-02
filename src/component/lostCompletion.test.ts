@@ -709,6 +709,61 @@ describe("lost completion", () => {
     });
   }
 
+  it("records an action's fallback completion only for the work's current attempt", async () => {
+    const t = setup();
+    const workId = await t.run(insertWork);
+    const job = {
+      workId,
+      runResult: { kind: "success" as const, returnValue: null },
+      runOnCompleteInline: false,
+    };
+    // The inline `complete` for attempt 0 committed a retry (attempts is now
+    // 1) but its result was lost, so the action calls the fallback for
+    // attempt 0. Recording it would point attempt 1 at a completion that does
+    // nothing, and recovery would dead-letter work that is still running.
+    await t.run((ctx) =>
+      ctx.db.patch("work", workId, { attempts: 1, completionRerun: true }),
+    );
+    await t.mutation(internal.worker.scheduleCompletion, {
+      job: { ...job, attempt: 0 },
+    });
+    let work = await t.run((ctx) => ctx.db.get("work", workId));
+    expect(work?.completionId).toBeUndefined();
+    expect(work?.completionRerun).toBe(true);
+
+    // For the current attempt it records the completion and clears the rerun
+    // flag left by an earlier one.
+    await t.mutation(internal.worker.scheduleCompletion, {
+      job: { ...job, attempt: 1 },
+    });
+    work = await t.run((ctx) => ctx.db.get("work", workId));
+    expect(work?.completionId).toBeDefined();
+    expect(work?.completionRerun).toBeUndefined();
+  });
+
+  it("clears the rerun flag when a completion starts the next attempt", async () => {
+    const t = setup();
+    const workId = await t.run(insertWork);
+    await t.run((ctx) =>
+      ctx.db.patch("work", workId, {
+        completionRerun: true,
+        retryBehavior: { maxAttempts: 3, initialBackoffMs: 100, base: 2 },
+      }),
+    );
+    await t.mutation(internal.complete.complete, {
+      jobs: [
+        {
+          workId,
+          attempt: 0,
+          runResult: { kind: "failed", error: "retry me" },
+        },
+      ],
+    });
+    const work = await t.run((ctx) => ctx.db.get("work", workId));
+    expect(work?.attempts).toBe(1);
+    expect(work?.completionRerun).toBeUndefined();
+  });
+
   it("finds a legacy completion behind many older scheduled functions", async () => {
     const t = setup();
     let completionId: Id<"_scheduled_functions"> | undefined;

@@ -185,7 +185,11 @@ export const scheduleCompletion = internalMutation({
     );
     const work = await ctx.db.get("work", job.workId);
     if (work?.attempts === job.attempt) {
-      await ctx.db.patch("work", job.workId, { completionId });
+      // A fresh completion gets its own rerun, as in `runMutationWrapper`.
+      await ctx.db.patch("work", job.workId, {
+        completionId,
+        completionRerun: undefined,
+      });
     }
   },
 });
