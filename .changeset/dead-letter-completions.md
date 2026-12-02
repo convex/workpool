@@ -1,5 +1,5 @@
 ---
-"@convex-dev/workpool": minor
+"@convex-dev/workpool": patch
 ---
 
 Free the slot of a mutation job whose completion fails, instead of holding it
