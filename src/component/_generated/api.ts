@@ -11,6 +11,7 @@
 import type * as complete from "../complete.js";
 import type * as config from "../config.js";
 import type * as danger from "../danger.js";
+import type * as deadLetter from "../deadLetter.js";
 import type * as errors from "../errors.js";
 import type * as kick from "../kick.js";
 import type * as lib from "../lib.js";
@@ -34,6 +35,7 @@ const fullApi: ApiFromModules<{
   complete: typeof complete;
   config: typeof config;
   danger: typeof danger;
+  deadLetter: typeof deadLetter;
   errors: typeof errors;
   kick: typeof kick;
   lib: typeof lib;

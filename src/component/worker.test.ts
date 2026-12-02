@@ -10,12 +10,9 @@ describe("completeInline", () => {
     // for example the inline onComplete going over a transaction limit.
     const runMutation = vi
       .fn()
-      .mockRejectedValue(new Error("Too many documents read"));
-    const runAfter = vi.fn().mockResolvedValue("scheduled-id");
-    const ctx = {
-      runMutation,
-      scheduler: { runAfter },
-    } as unknown as ActionCtx;
+      .mockRejectedValueOnce(new Error("Too many documents read"))
+      .mockResolvedValueOnce(null);
+    const ctx = { runMutation } as unknown as ActionCtx;
     const job = {
       workId: "work-id" as Id<"work">,
       attempt: 0,
@@ -25,13 +22,13 @@ describe("completeInline", () => {
 
     await completeInline(ctx, createLogger("ERROR"), job);
 
-    expect(runMutation).toHaveBeenCalledTimes(1);
+    expect(runMutation).toHaveBeenCalledTimes(2);
     expect(runMutation.mock.calls[0][1]).toEqual({ jobs: [job] });
-    // The scheduled retry of `complete` must not run onComplete inline again,
-    // or it fails the same way and the job never completes.
-    expect(runAfter).toHaveBeenCalledTimes(1);
-    expect(runAfter.mock.calls[0][2]).toEqual({
-      jobs: [{ ...job, runOnCompleteInline: false }],
+    // The fallback goes through `scheduleCompletion`, which records the
+    // scheduled `complete` for recovery. It must not run onComplete inline
+    // again, or it fails the same way and the job never completes.
+    expect(runMutation.mock.calls[1][1]).toEqual({
+      job: { ...job, runOnCompleteInline: false },
     });
   });
 });

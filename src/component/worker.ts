@@ -16,7 +16,7 @@ import {
 import { failedResult, isNonRetryableError } from "./errors.js";
 import { createLogger, type Logger, logLevel } from "./logging.js";
 import type { RunResult } from "./shared.js";
-import type { CompleteJob } from "./complete.js";
+import { type CompleteJob, vCompleteJob } from "./complete.js";
 import { assert } from "convex-helpers";
 
 const commonRunArgs = {
@@ -53,29 +53,37 @@ export const runMutationWrapper = internalMutation({
       fnArgs = payload.args;
     }
 
+    let job: CompleteJob;
     try {
       const returnValue = await (args.fnType === "query"
         ? ctx.runQuery(args.fnHandle as FunctionHandle<"query">, fnArgs)
         : ctx.runMutation(args.fnHandle as FunctionHandle<"mutation">, fnArgs));
-      // NOTE: we could run the `saveResult` handler here, or call `ctx.runMutation`,
-      // but we want the mutation to be a separate transaction to reduce the window for OCCs.
-      await ctx.scheduler.runAfter(0, internal.complete.complete, {
-        jobs: [
-          { workId, runResult: { kind: "success", returnValue }, attempt },
-        ],
-      });
+      job = { workId, runResult: { kind: "success", returnValue }, attempt };
     } catch (e: unknown) {
       console.error(e);
-      const runResult = failedResult(e);
-      await ctx.scheduler.runAfter(0, internal.complete.complete, {
-        jobs: [
-          {
-            workId,
-            runResult,
-            attempt,
-            nonRetryable: isNonRetryableError(e),
-          },
-        ],
+      job = {
+        workId,
+        runResult: failedResult(e),
+        attempt,
+        nonRetryable: isNonRetryableError(e),
+      };
+    }
+    // Scheduling stays outside the try: if it throws, the wrapper fails and
+    // the work's writes roll back, so recovery can safely treat it as failed.
+    // NOTE: we could run the `complete` handler here, but we want it to be a
+    // separate transaction to reduce the window for OCCs.
+    const completionId = await ctx.scheduler.runAfter(
+      0,
+      internal.complete.complete,
+      { jobs: [job] },
+    );
+    // Record the completion with the committed work, so recovery checks the
+    // completion instead of the work, which isn't safe to run again.
+    const work = await ctx.db.get("work", workId);
+    if (work?.attempts === attempt) {
+      await ctx.db.patch("work", workId, {
+        completionId,
+        completionRerun: undefined,
       });
     }
   },
@@ -125,11 +133,13 @@ export const runBatch = internalAction({
 /**
  * Complete a single action/query. Runs the completion — including the
  * onComplete callback — inline in its own transaction (called directly from
- * this action). If that call throws for any reason, including an OCC, this
- * schedules `complete` with runOnCompleteInline: false. That run saves the
- * completion and schedules onComplete as its own function, so on this path the
- * two commit separately. This is safe even for a job whose function already ran:
- * `complete` marks the work done exactly once, guarded by the work deletion.
+ * this action). If that call throws for any reason, including an OCC, it
+ * calls `scheduleCompletion`, which schedules `complete` with
+ * runOnCompleteInline: false and records it on the work as completionId.
+ * That run saves the completion and schedules onComplete as its own function,
+ * so on this path the two commit separately. This is safe even for a job
+ * whose function already ran: `complete` marks the work done exactly once,
+ * guarded by the attempt number.
  */
 // Exported only for worker.test.ts.
 export async function completeInline(
@@ -143,19 +153,46 @@ export async function completeInline(
     console.error(
       `[runBatch] completing ${job.workId} inline failed, falling back to scheduled onComplete: ${e}`,
     );
-    // Schedule `complete` with runOnCompleteInline off. If the inline
-    // onComplete broke the mutation in a way its try/catch in complete.ts
-    // can't catch (timeout, OOM, transaction limits), running it inline again
-    // fails the same way, the scheduled `complete` dies, and no
-    // pendingCompletion row is ever written: the job holds a running slot
-    // forever because recovery ignores a worker that ended in "success".
-    // With it off, `complete` records the completion and schedules onComplete
-    // as its own function, so an onComplete failure can't block completion.
-    await ctx.scheduler.runAfter(0, internal.complete.complete, {
-      jobs: [{ ...job, runOnCompleteInline: false }],
+    // runOnCompleteInline is off for the fallback. If the inline onComplete
+    // broke `complete` in a way its try/catch in complete.ts can't catch
+    // (timeout, OOM, transaction limits), running it inline again would fail
+    // the same way. With it off, `complete` records the completion and
+    // schedules onComplete as its own function.
+    await ctx.runMutation(internal.worker.scheduleCompletion, {
+      job: { ...job, runOnCompleteInline: false },
     });
   }
 }
+
+/**
+ * Schedules `complete` for an action/query whose inline completion failed,
+ * and records it on the work as completionId in the same transaction, the
+ * way `runMutationWrapper` does. `runBatch` itself ends in "success" here, so
+ * without completionId `recover` in recovery.ts never looks at this job: if
+ * the scheduled `complete` failed too, the job held its running slot forever.
+ * With it, `recoverCompletion` waits on that `complete` and dead-letters the
+ * work if it fails. Skips the patch when `complete` already ran for this
+ * attempt (it bumps work.attempts), e.g. when the inline call committed but
+ * its result didn't reach the action.
+ */
+export const scheduleCompletion = internalMutation({
+  args: { job: vCompleteJob },
+  handler: async (ctx, { job }) => {
+    const completionId = await ctx.scheduler.runAfter(
+      0,
+      internal.complete.complete,
+      { jobs: [job] },
+    );
+    const work = await ctx.db.get("work", job.workId);
+    if (work?.attempts === job.attempt) {
+      // A fresh completion gets its own rerun, as in `runMutationWrapper`.
+      await ctx.db.patch("work", job.workId, {
+        completionId,
+        completionRerun: undefined,
+      });
+    }
+  },
+});
 
 async function runOne(
   ctx: ActionCtx,
