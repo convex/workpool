@@ -292,9 +292,7 @@ describe("lost completion", () => {
       resultAvailable: true,
     });
     expect(await t.query(api.lib.status, { id: a })).toEqual({
-      state: "deadLettered",
-      previousAttempts: 0,
-      error: letter!.error,
+      state: "finished",
     });
 
     // Retrying it by hand runs its onComplete with the stored result.

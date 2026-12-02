@@ -227,11 +227,9 @@ async function statusHandler(ctx: QueryCtx, { id }: { id: Id<"work"> }) {
     .withIndex("workId", (q) => q.eq("workId", id).eq("attempt", work.attempts))
     .first();
   if (deadLetter) {
-    return {
-      state: "deadLettered",
-      previousAttempts: work.attempts,
-      error: deadLetter.error,
-    } as const;
+    // It no longer holds a slot or runs, and stays until it's retried or
+    // discarded by hand (see deadLetter.ts).
+    return { state: "finished" } as const;
   }
   if (work.pendingStartId === undefined) {
     // During migration, legacy work without a queue pointer reports pending,
