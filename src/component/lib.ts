@@ -222,6 +222,17 @@ async function statusHandler(ctx: QueryCtx, { id }: { id: Id<"work"> }) {
   if (!work) {
     return { state: "finished" } as const;
   }
+  const deadLetter = await ctx.db
+    .query("deadLetter")
+    .withIndex("workId", (q) => q.eq("workId", id).eq("attempt", work.attempts))
+    .first();
+  if (deadLetter) {
+    return {
+      state: "deadLettered",
+      previousAttempts: work.attempts,
+      error: deadLetter.error,
+    } as const;
+  }
   if (work.pendingStartId === undefined) {
     // During migration, legacy work without a queue pointer reports pending,
     // even if already running. This temporary approximation lasts until the

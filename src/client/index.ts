@@ -313,6 +313,9 @@ export class Workpool {
    * - `{ state: "pending", previousAttempts: number }`
    * - `{ state: "running", previousAttempts: number }`
    * - `{ state: "finished" }`
+   * - `{ state: "deadLettered", previousAttempts: number, error: string }`:
+   *   its completion failed, so its onComplete hasn't run. It stays until
+   *   it's retried or discarded with the component's `deadLetter` functions.
    */
   async status(
     ctx: QueryCtx | MutationCtx | ActionCtx,
