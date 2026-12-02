@@ -256,10 +256,8 @@ The status will be one of:
   yet.
 - `{ state: "running"; previousAttempts: number }`: The function is currently
   running.
-- `{ state: "finished" }`: The function has succeeded, failed, or been canceled.
-- `{ state: "deadLettered"; previousAttempts: number; error: string }`: The
-  function finished, but recording its result failed, so its `onComplete` hasn't
-  run. See [Dead-lettered work](#dead-lettered-work).
+- `{ state: "finished" }`: The function has succeeded, failed, or been canceled,
+  or its work was dead-lettered (see [Dead-lettered work](#dead-lettered-work)).
 
 To get the result of your function, you can either write to the database from
 within your function, call or schedule another function from there, or use the
@@ -275,9 +273,9 @@ After a job runs, the workpool records its result and schedules its `onComplete`
 in a separate step. If that step fails, recovery runs it once more. If it fails
 again, its record is gone, or it ends without recording the result, the job
 moves to a dead-letter queue: it frees its slot in the pool, `status` reports
-`deadLettered`, and its `onComplete` doesn't run until you decide what to do
-with it. The job isn't run again automatically. Retrying a failed job by hand
-runs it again if its retry policy has attempts left.
+`finished`, and its `onComplete` doesn't run until you decide what to do with
+it. The job isn't run again automatically. Retrying a failed job by hand runs it
+again if its retry policy has attempts left.
 
 From the dashboard or the CLI, replacing `workpool` with the name of your
 component instance:

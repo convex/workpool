@@ -185,13 +185,6 @@ export const status = v.union(
     v.object({
       state: v.literal("finished"),
     }),
-    // Its completion failed and recovery put it in the dead-letter queue:
-    // its onComplete hasn't run. See deadLetter.ts.
-    v.object({
-      state: v.literal("deadLettered"),
-      previousAttempts: v.number(),
-      error: v.string(),
-    }),
   ),
 );
 export type Status = Infer<typeof status>;
