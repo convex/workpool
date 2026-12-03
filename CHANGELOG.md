@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.5.1
+
+### Patch Changes
+
+- Free the slot of a mutation job whose completion fails, instead of holding it
+  forever ([#280](https://github.com/convex/workpool/issues/280)).
+
+  Recovery runs a failed completion once more from its stored arguments. If that
+  fails too, recovery puts the work in a dead-letter queue and its onComplete
+  doesn't run. List it with
+  `npx convex run --component workpool deadLetter:list`, then run
+  `deadLetter:retry` or `deadLetter:discard` with its `id`, replacing `workpool`
+  with each component instance's name.
+
+  Mutation jobs already stuck from an earlier version stay stuck until you run
+  `npx convex run --component workpool recovery:recoverLegacyCompletions` once
+  after upgrading. It finds each job's lost completion and, if it failed or was
+  canceled, runs it once more the same way. A job whose completion can't be
+  found goes to the dead-letter queue.
+
+  Canceled work that hasn't started now completes through the queue, so each
+  canceled job's completion takes a slot and many cancels stay within
+  `maxParallelism`. Canceled work scheduled for later completes as soon as a
+  slot is free.
+
+- When completing an action job inline fails, schedule the retry of `complete`
+  without running onComplete inline, so an onComplete that aborts its
+  transaction can't leave the job holding a running slot forever.
+
+- Add an optional `LOG_LEVEL` environment variable to the component, which takes
+  precedence over the `logLevel` client option and also applies to the internal
+  batch worker ([#210](https://github.com/convex/workpool/issues/210)). Set it
+  with `app.use(workpool, { env: { LOG_LEVEL: "INFO" } })`, or bind it to one of
+  your app's env vars to change it without a code change.
+
+  The `logLevel` option on `Workpool` is deprecated.
+
+- An action or query job whose inline completion and fallback completion both
+  failed held its running slot forever
+  ([#297](https://github.com/convex/workpool/issues/297)). The fallback is now
+  recorded on the work, so recovery runs it once more and, if that fails too,
+  dead-letters the job and frees the slot. Jobs already stuck this way from an
+  earlier version aren't repaired by `recoverLegacyCompletions`.
+
 ## 0.5.0
 
 ### Minor Changes
