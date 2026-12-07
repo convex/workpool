@@ -11,7 +11,7 @@ import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import workpool from "@convex-dev/workpool/test";
 import type { RunResult, WorkId } from "@convex-dev/workpool";
-import { api } from "../_generated/api";
+import { internal } from "../_generated/api";
 import { initConvexTest } from "../setup.test";
 import { complete } from "../../../src/component/complete";
 import type { CompleteJob } from "../../../src/component/complete";
@@ -281,8 +281,11 @@ async function cancelSnapshots(
   });
 }
 
+let lastRunId = 0;
+
 function installHarness(maxParallelism: number): PropHarness {
   const h: PropHarness = {
+    runId: ++lastRunId,
     jobs: new Map(),
     starts: new Map(),
     seq: 0,
@@ -316,7 +319,9 @@ async function runScenario(
   const errors: string[] = [];
   const jobs: ModelJob[] = [];
   let maxParallelism = scenario.maxParallelism;
-  await t.mutation(api.test.proptest.setMaxParallelism, { maxParallelism });
+  await t.mutation(internal.test.proptest.setMaxParallelism, {
+    maxParallelism,
+  });
 
   const enqueue = async (op: EnqueueOp) => {
     const spec: JobSpec = {
@@ -327,8 +332,9 @@ async function runScenario(
       onCompleteThrows: op.onComplete?.throws ?? false,
     };
     h.jobs.set(spec.key, spec);
-    const id = (await t.mutation(api.test.proptest.enqueue, {
+    const id = (await t.mutation(internal.test.proptest.enqueue, {
       key: spec.key,
+      runId: h.runId,
       kind: op.kind,
       maxAttempts: op.kind === "action" ? op.maxAttempts : undefined,
       withOnComplete: op.onComplete !== null,
@@ -381,7 +387,7 @@ async function runScenario(
         const job = jobs[op.index % Math.max(1, jobs.length)];
         if (!job) break;
         await sendCancel([job], () =>
-          t.mutation(api.test.proptest.cancel, { id: job.id }),
+          t.mutation(internal.test.proptest.cancel, { id: job.id }),
         );
         break;
       }
@@ -395,7 +401,7 @@ async function runScenario(
         // without firing timers, so this op tests cancelation, not that edge.
         vi.setSystemTime(Date.now() + 5);
         await sendCancel(jobs, () =>
-          t.mutation(api.test.proptest.cancelAll, {}),
+          t.mutation(internal.test.proptest.cancelAll, {}),
         );
         break;
       case "setMaxParallelism":
@@ -405,7 +411,7 @@ async function runScenario(
         // before the change can still start); allow the old limit until the
         // pool next drains.
         h.allowedParallelism = Math.max(h.allowedParallelism, op.value);
-        await t.mutation(api.test.proptest.setMaxParallelism, {
+        await t.mutation(internal.test.proptest.setMaxParallelism, {
           maxParallelism,
         });
         break;
@@ -452,10 +458,13 @@ async function runScenario(
       errors.push(`after drain, ${table} still has rows for ${keys.join(",")}`);
     }
   }
-  const statuses = await t.query(api.test.proptest.statuses, {
+  const statuses = await t.query(internal.test.proptest.statuses, {
     ids: jobs.map((j) => j.id),
   });
-  const committed = await t.query(api.test.proptest.committedOnCompletes, {});
+  const committed = await t.query(
+    internal.test.proptest.committedOnCompletes,
+    {},
+  );
 
   for (const [i, job] of jobs.entries()) {
     const { key } = job.spec;
@@ -620,7 +629,7 @@ describe("workpool property tests", () => {
     const h = installHarness(1);
     const t = initConvexTest() as T;
     workpool.register(t, POOL);
-    await t.mutation(api.test.proptest.setMaxParallelism, {
+    await t.mutation(internal.test.proptest.setMaxParallelism, {
       maxParallelism: 1,
     });
     for (const key of ["j0", "j1", "j2"]) {
@@ -631,8 +640,9 @@ describe("workpool property tests", () => {
         delaysMs: [],
         onCompleteThrows: false,
       });
-      await t.mutation(api.test.proptest.enqueue, {
+      await t.mutation(internal.test.proptest.enqueue, {
         key,
+        runId: h.runId,
         kind: "action",
         withOnComplete: true,
         maxParallelism: 1,
@@ -642,7 +652,7 @@ describe("workpool property tests", () => {
     // clock, which runs ahead of a frozen fake clock (see the cancelAll op
     // in runScenario).
     vi.setSystemTime(Date.now() + 1);
-    await t.mutation(api.test.proptest.cancelAll, {});
+    await t.mutation(internal.test.proptest.cancelAll, {});
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const outcome = {
       started: [...h.starts.keys()].sort(),
