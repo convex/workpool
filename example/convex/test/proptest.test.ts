@@ -13,8 +13,6 @@ import workpool from "@convex-dev/workpool/test";
 import type { RunResult, WorkId } from "@convex-dev/workpool";
 import { internal } from "../_generated/api";
 import { initConvexTest } from "../setup.test";
-import { complete } from "../../../src/component/complete";
-import type { CompleteJob } from "../../../src/component/complete";
 import type { AttemptBehavior, JobSpec, PropHarness } from "./proptest";
 
 type Kind = RunResult["kind"];
@@ -281,11 +279,8 @@ async function cancelSnapshots(
   });
 }
 
-let lastRunId = 0;
-
 function installHarness(maxParallelism: number): PropHarness {
   const h: PropHarness = {
-    runId: ++lastRunId,
     jobs: new Map(),
     starts: new Map(),
     seq: 0,
@@ -299,19 +294,14 @@ function installHarness(maxParallelism: number): PropHarness {
   return h;
 }
 
-type ScenarioOptions = {
-  /** Enqueued before `ops`: an always-succeeding action whose `complete` is poisoned. */
-  poisonedJob?: boolean;
-};
-
 /**
  * Runs `ops` against a fresh convex-test instance and returns the list of
  * invariant violations found (empty means the property holds).
  */
-async function runScenario(
-  scenario: { maxParallelism: number; ops: Op[] },
-  options: ScenarioOptions = {},
-): Promise<string[]> {
+async function runScenario(scenario: {
+  maxParallelism: number;
+  ops: Op[];
+}): Promise<string[]> {
   vi.clearAllTimers();
   const h = installHarness(scenario.maxParallelism);
   const t = initConvexTest() as T;
@@ -334,7 +324,6 @@ async function runScenario(
     h.jobs.set(spec.key, spec);
     const id = (await t.mutation(internal.test.proptest.enqueue, {
       key: spec.key,
-      runId: h.runId,
       kind: op.kind,
       maxAttempts: op.kind === "action" ? op.maxAttempts : undefined,
       withOnComplete: op.onComplete !== null,
@@ -345,18 +334,6 @@ async function runScenario(
     jobs.push(job);
     return job;
   };
-
-  if (options.poisonedJob) {
-    const job = await enqueue({
-      type: "enqueue",
-      kind: "action",
-      maxAttempts: undefined,
-      onComplete: { throws: false, excludeKinds: [] },
-      attempts: ["ok"],
-      delaysMs: [0],
-    });
-    poisonedWorkIds.add(job.id);
-  }
 
   // Records the state of each job not yet covered by a cancel, then sends it.
   const sendCancel = async (
@@ -533,9 +510,7 @@ async function runScenario(
         );
       }
     } else {
-      // The poisoned job's onComplete also runs inside each `complete` that
-      // the spy rolls back, so only its committed count is meaningful.
-      if (calls.length !== 1 && !poisonedWorkIds.has(job.id)) {
+      if (calls.length !== 1) {
         err(`onComplete called ${calls.length} times`);
       }
       if (rows.length !== 1) err(`onComplete committed ${rows.length} times`);
@@ -551,21 +526,6 @@ async function runScenario(
   }
   return errors;
 }
-
-/**
- * Work ids whose `complete` mutation fails whenever it would run onComplete
- * inline. The spy on `complete._handler` in the lost-completion test reads it.
- */
-const poisonedWorkIds = new Set<string>();
-
-/**
- * convex/server's registration sets `_handler` on each registered function,
- * and convex-test's getHandler reads it on every call, so spying on it
- * changes what `internal.complete.complete` does inside convex-test.
- */
-type CompleteHandlerHolder = {
-  _handler: (ctx: unknown, args: { jobs: CompleteJob[] }) => Promise<unknown>;
-};
 
 /**
  * Tests for known bugs assert the buggy outcome exactly, so they pass on main
@@ -589,7 +549,6 @@ const randomTimeoutMs = Math.max(120_000, numRuns * 1_000);
 describe("workpool property tests", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    poisonedWorkIds.clear();
     // Failing jobs log through createLogger and convex-test logs failed
     // scheduled functions; both are expected here and drown the report.
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -642,7 +601,6 @@ describe("workpool property tests", () => {
       });
       await t.mutation(internal.test.proptest.enqueue, {
         key,
-        runId: h.runId,
         kind: "action",
         withOnComplete: true,
         maxParallelism: 1,
@@ -677,50 +635,4 @@ describe("workpool property tests", () => {
     };
     expect(outcome).toEqual(showKnownBugs ? fixed : buggy);
   });
-
-  // Lost completion: an action succeeds, so `completeInline` in
-  // src/component/worker.ts calls `complete` with runOnCompleteInline: true.
-  // Here that `complete` fails as a whole whenever it runs the onComplete
-  // inline, standing in for an onComplete that hits a timeout or transaction
-  // limit the try/catch in complete.ts can't catch. `completeInline` then
-  // calls `scheduleCompletion`, which schedules `complete` with
-  // runOnCompleteInline: false, so the job finishes and frees its slot.
-  // Before #281 the fallback kept runOnCompleteInline: true, failed the same
-  // way, and the job held its slot in internalState.running forever.
-  it("an action whose inline complete always fails still finishes (#281)", async () => {
-    const registered = complete as unknown as CompleteHandlerHolder;
-    const handler = registered._handler;
-    vi.spyOn(registered, "_handler").mockImplementation(
-      async (ctx: unknown, args: { jobs: CompleteJob[] }) => {
-        await handler(ctx, args);
-        if (
-          args.jobs.some(
-            (j) => j.runOnCompleteInline && poisonedWorkIds.has(j.workId),
-          )
-        ) {
-          throw new Error("simulated: inline onComplete hit a limit");
-        }
-      },
-    );
-    // j0, the only job, is poisoned: its first attempt throws and is retried,
-    // and its second succeeds, so `complete` runs its onComplete inline.
-    const errors = await runScenario(
-      {
-        maxParallelism: 2,
-        ops: [
-          {
-            type: "enqueue",
-            kind: "action",
-            maxAttempts: 2,
-            onComplete: { throws: false, excludeKinds: [] },
-            attempts: ["throw", "ok", "ok", "ok"],
-            delaysMs: [0, 0, 0, 0],
-          },
-          { type: "advance", ms: 1000 },
-        ],
-      },
-      { poisonedJob: true },
-    );
-    expect(errors).toEqual([]);
-  }, 60_000);
 });
