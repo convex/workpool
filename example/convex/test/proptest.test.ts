@@ -692,8 +692,8 @@ describe("workpool property tests", () => {
         }
       },
     );
-    // j0 is the poisoned job; j1 is an ordinary action beside it, to show
-    // only the poisoned job is stuck.
+    // j0, the only job, is poisoned: its first attempt throws and is retried,
+    // and its second succeeds, so `complete` runs its onComplete inline.
     const errors = await runScenario(
       {
         maxParallelism: 2,
