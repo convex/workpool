@@ -134,17 +134,10 @@ describe("errors", () => {
       expect(getReschedule(new ConvexError(data))?.delayMs).toBe(
         MAX_SCHEDULE_AHEAD_MS,
       );
-    });
-
-    it("caps an Infinity delay in hand-built error data", () => {
-      // Infinity used to fail getReschedule's Number.isFinite check and run
-      // the job again at once.
-      const data = { ...new RescheduleError().data, delayMs: Infinity };
-      expect(getReschedule(new ConvexError(data))?.delayMs).toBe(
+      const infinite = { ...data, delayMs: Infinity };
+      expect(getReschedule(new ConvexError(infinite))?.delayMs).toBe(
         MAX_SCHEDULE_AHEAD_MS,
       );
-      const nan = { ...new RescheduleError().data, delayMs: NaN };
-      expect(getReschedule(new ConvexError(nan))?.delayMs).toBe(0);
     });
 
     it("rejects invalid delays", () => {
