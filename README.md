@@ -390,13 +390,14 @@ export const syncAccount = internalAction({
   handler: async (ctx, { accountId }) => {
     const response = await fetch(`https://api.example.com/sync/${accountId}`);
     if (response.status === 429) {
-      // Retry-After is either a number of seconds or an HTTP date. A date in
-      // the past means "now"; a header we can't parse falls back to 60s.
+      // Retry-After is either a number of seconds or an HTTP date such as
+      // "Wed, 21 Oct 2026 07:28:00 GMT". A date in the past means "now"; any
+      // other header falls back to 60s. Date.parse only sees values ending in
+      // GMT, because it also accepts junk like "wait 5" as a date in 2001.
       const retryAfter = response.headers.get("Retry-After")?.trim() ?? "";
-      const seconds = retryAfter === "" ? NaN : Number(retryAfter);
-      const date = Date.parse(retryAfter);
-      const delayMs = Number.isFinite(seconds)
-        ? Math.max(seconds, 0) * 1000
+      const date = retryAfter.endsWith("GMT") ? Date.parse(retryAfter) : NaN;
+      const delayMs = /^\d+$/.test(retryAfter)
+        ? Number(retryAfter) * 1000
         : !Number.isNaN(date)
           ? Math.max(date - Date.now(), 0)
           : 60_000;
@@ -414,9 +415,12 @@ again and its result is `canceled`. Rescheduled attempts don't count toward
 thrown error, a mutation that throws `RescheduleError` rolls back its writes.
 
 Because rescheduling doesn't use up attempts, `maxAttempts` doesn't stop a job
-that keeps throwing `RescheduleError`. If it might never succeed, keep your own
-count or deadline and return or throw a regular error once it's reached, or
-cancel the job. Delays over four years are capped at four years.
+that keeps throwing `RescheduleError`. If it might never succeed, give it a
+deadline in its arguments and return or throw a regular error once it passes, or
+cancel the job. An action can instead keep a count in a table, writing it with
+`ctx.runMutation`. A mutation can't: throwing `RescheduleError` rolls back its
+write to the count, and a query can't write at all. Delays over four years are
+capped at four years.
 
 #### Continuing with new arguments
 

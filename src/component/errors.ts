@@ -165,10 +165,9 @@ export function getReschedule(
   ) {
     const { delayMs, message } = data as Partial<RescheduleErrorData>;
     return {
-      delayMs:
-        typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs > 0
-          ? clampDelayMs(delayMs)
-          : 0,
+      // clampDelayMs caps Infinity at four years and maps NaN and negative
+      // delays to 0.
+      delayMs: typeof delayMs === "number" ? clampDelayMs(delayMs) : 0,
       ...(typeof message === "string" ? { message } : {}),
     };
   }
