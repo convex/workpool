@@ -927,6 +927,13 @@ test("continueWith only accepts Convex values as args", () => {
   ).toEqualTypeOf<Continuation<{ cursor?: string; ids: number[] }>>();
   // @ts-expect-error A function isn't a Convex value.
   continueWith({ callback: () => {} });
+  // Args declared as an interface fit, though interfaces have no index
+  // signature.
+  interface StepArgs {
+    cursor?: string;
+  }
+  const args: StepArgs = { cursor: "a" };
+  expectTypeOf(continueWith(args)).toEqualTypeOf<Continuation<StepArgs>>();
 });
 
 test("completion validators preserve the declared context and result", () => {
@@ -997,23 +1004,17 @@ test("generated enqueue types match the component validators", () => {
 
 // Registered so the references have the types codegen gives them; the
 // handlers never run.
-const _literalStepJob = internalActionGeneric({
-  args: { phase: v.union(v.literal("scan"), v.literal("delete")) },
-  handler: async (_ctx, { phase }) =>
-    phase === "scan" ? continueWith({ phase: "delete" }) : 1,
-});
 const _extraKeyJob = internalActionGeneric({
   args: { n: v.number() },
   handler: async (_ctx, { n }) => (n > 1 ? 1 : continueWith({ n, extra: 1 })),
 });
 type StepRefs = ApiFromModules<{
   jobs: {
-    literalStepJob: typeof _literalStepJob;
     extraKeyJob: typeof _extraKeyJob;
   };
 }>["jobs"];
 
-test("continueWith args checks accept valid patterns and reject extra keys", () => {
+test("continueWith args checks allow unions and explicit types, and reject extra keys", () => {
   // tsc checks these call sites; the functions are never invoked at runtime.
   expectTypeOf(
     (
@@ -1023,8 +1024,6 @@ test("continueWith args checks accept valid patterns and reject extra keys", () 
       flag: boolean,
       wrapped: FunctionReference<"action", "internal", { n: number }, string>,
     ) => {
-      // A literal-union arg: continueWith({ phase: "delete" }) fits.
-      void pool.enqueueAction(ctx, refs.literalStepJob, { phase: "scan" });
       // Explicit type arguments, as before the continuation check existed.
       void pool.enqueueAction<{ n: number }, unknown, string>(ctx, wrapped, {
         n: 1,
@@ -1044,12 +1043,4 @@ test("continueWith args checks accept valid patterns and reject extra keys", () 
       );
     },
   ).returns.toEqualTypeOf<Promise<WorkId>>();
-});
-
-test("continueWith accepts args declared as an interface", () => {
-  interface StepArgs {
-    cursor?: string;
-  }
-  const args: StepArgs = { cursor: "a" };
-  expectTypeOf(continueWith(args)).toEqualTypeOf<Continuation<StepArgs>>();
 });

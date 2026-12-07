@@ -17,6 +17,10 @@ describe("continueWith", () => {
     expect(
       getContinuation({ ...next, delayMs: Number.MAX_SAFE_INTEGER }),
     ).toEqual({ args: {}, delayMs: MAX_SCHEDULE_AHEAD_MS });
+    expect(getContinuation({ ...next, delayMs: Infinity })).toEqual({
+      args: {},
+      delayMs: MAX_SCHEDULE_AHEAD_MS,
+    });
   });
 
   it("rejects invalid delays", () => {
@@ -54,14 +58,6 @@ describe("continueWith", () => {
         error: expect.stringMatching(/without an args object/),
       });
     }
-  });
-
-  it("caps a hand-built Infinity delay at four years", () => {
-    const marker = { ...continueWith({}) };
-    expect(getContinuation({ ...marker, delayMs: Infinity })).toEqual({
-      args: {},
-      delayMs: MAX_SCHEDULE_AHEAD_MS,
-    });
   });
 
   it("reports an error for arg keys v.record rejects", () => {

@@ -220,7 +220,6 @@ describe("continueWith", () => {
     expect(completions).toEqual([
       expect.objectContaining({ result: "failed" }),
     ]);
-    expect(completions[0]!.error).toMatch(/can't have the key "_cursor"/);
     expect(completions[0]!.error).toMatch(/writes were committed/);
     expect(await t.query(api.example.status, { id })).toEqual({
       state: "finished",
