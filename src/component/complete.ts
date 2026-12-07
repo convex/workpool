@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { internal } from "./_generated/api.js";
 import { internalMutation, type MutationCtx } from "./_generated/server.js";
 import { kickMainLoop } from "./kick.js";
-import { createLogger } from "./logging.js";
+import { createLogger, type Logger } from "./logging.js";
 import {
   countedAttempts,
   type OnCompleteArgs,
@@ -53,6 +53,7 @@ export async function completeHandler(
     workId: Id<"work">;
     retry: boolean;
     rescheduleDelayMs?: number;
+    continued?: boolean;
   }[] = [];
   const jobAndWorks = (
     await Promise.all(
@@ -138,13 +139,19 @@ export async function completeHandler(
       }
       if (job.continueWith) {
         try {
-          await continueWithArgs(ctx, work, job.continueWith.args);
+          await continueWithArgs(ctx, console, work, job.continueWith.args);
         } catch (e) {
-          // The next step can't be stored, so the job fails here.
+          // The next step can't be stored, so the job fails here. A mutation
+          // step already committed its writes in runMutationWrapper; say so,
+          // since a failed result usually means the writes rolled back.
           console.error(`[complete] ${job.workId} can't continue: ${e}`);
+          const message = `Couldn't continue with new args: ${e instanceof Error ? e.message : String(e)}`;
           job.runResult = {
             kind: "failed",
-            error: `Couldn't continue with new args: ${e instanceof Error ? e.message : String(e)}`,
+            error:
+              work.fnType === "mutation"
+                ? `${message}. The mutation's writes were committed.`
+                : message,
           };
           job.nonRetryable = true;
           delete job.continueWith;
@@ -238,6 +245,8 @@ export async function completeHandler(
           workId: job.workId,
           retry,
           ...(reschedule ? { rescheduleDelayMs: reschedule.delayMs } : {}),
+          // job.continueWith is deleted above if the step couldn't be stored.
+          ...(job.continueWith ? { continued: true } : {}),
         });
       }
     }),
@@ -262,10 +271,18 @@ export async function completeHandler(
 
 /**
  * Stores the args for a job's next step, and starts its retry budget over.
- * Throws if the args are too large to store.
+ * Throws if the args can't be stored. completeHandler catches that and fails
+ * the job, but this mutation still commits, so a throw must leave the work
+ * and its old payload as they were. layoutPayload throws before any write
+ * when the args are too large. After that the new payload is inserted before
+ * the work is patched and the old payload deleted; if the patch throws, the
+ * new payload is deleted again before rethrowing, so the old args and
+ * onComplete context stay in place for onComplete to read and nothing is
+ * orphaned.
  */
 async function continueWithArgs(
   ctx: MutationCtx,
+  console: Logger,
   work: Doc<"work">,
   args: Record<string, unknown>,
 ) {
@@ -274,9 +291,9 @@ async function continueWithArgs(
     context = (await ctx.db.get("payload", work.payloadId))?.context;
   }
   const layout = layoutPayload(work.fnName, args, context);
-  if (work.payloadId) {
-    await ctx.db.delete("payload", work.payloadId);
-  }
+  const payloadId = layout.payload
+    ? await ctx.db.insert("payload", layout.payload)
+    : undefined;
   let onComplete = work.onComplete;
   if (onComplete) {
     const { context: _, ...rest } = onComplete;
@@ -285,16 +302,32 @@ async function continueWithArgs(
         ? rest
         : { ...rest, context: layout.context };
   }
-  await ctx.db.patch("work", work._id, {
-    fnArgs: layout.fnArgs,
-    onComplete,
-    payloadId: layout.payload
-      ? await ctx.db.insert("payload", layout.payload)
-      : undefined,
-    payloadSize: layout.payload ? layout.payloadSize : undefined,
-    // Each step gets the full retry budget.
-    skippedAttempts: work.attempts,
-  });
+  try {
+    await ctx.db.patch("work", work._id, {
+      fnArgs: layout.fnArgs,
+      onComplete,
+      payloadId,
+      payloadSize: layout.payload ? layout.payloadSize : undefined,
+      // Each step gets the full retry budget.
+      skippedAttempts: work.attempts,
+    });
+  } catch (e) {
+    // The work still points at its old payload, so nothing would ever
+    // delete the one inserted above.
+    if (payloadId) await ctx.db.delete("payload", payloadId);
+    throw e;
+  }
+  if (work.payloadId) {
+    // Deleting a missing doc throws. The work already points at the new
+    // payload, so a throw here would fail a step that was stored fine.
+    try {
+      await ctx.db.delete("payload", work.payloadId);
+    } catch (e) {
+      console.warn(
+        `[complete] couldn't delete old payload for ${work._id}: ${e}`,
+      );
+    }
+  }
 }
 
 function stripResult(result: RunResult): RunResult {
