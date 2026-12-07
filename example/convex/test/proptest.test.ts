@@ -672,14 +672,12 @@ describe("workpool property tests", () => {
   // src/component/worker.ts calls `complete` with runOnCompleteInline: true.
   // Here that `complete` fails as a whole whenever it runs the onComplete
   // inline, standing in for an onComplete that hits a timeout or transaction
-  // limit the try/catch in complete.ts can't catch. On main the fallback
-  // `ctx.scheduler.runAfter(0, internal.complete.complete, { jobs: [job] })`
-  // keeps runOnCompleteInline: true, fails the same way, and the job keeps
-  // its slot in internalState.running forever. Fixed by #281
-  // (fix/inline-oncomplete-fallback). Known bug: this asserts the stuck slot
-  // for the poisoned job j0 and nothing else; it fails once #281 lands, and
-  // then should expect no errors.
-  it("an action whose inline complete always fails keeps its slot (#281, known bug)", async () => {
+  // limit the try/catch in complete.ts can't catch. `completeInline` then
+  // calls `scheduleCompletion`, which schedules `complete` with
+  // runOnCompleteInline: false, so the job finishes and frees its slot.
+  // Before #281 the fallback kept runOnCompleteInline: true, failed the same
+  // way, and the job held its slot in internalState.running forever.
+  it("an action whose inline complete always fails still finishes (#281)", async () => {
     const registered = complete as unknown as CompleteHandlerHolder;
     const handler = registered._handler;
     vi.spyOn(registered, "_handler").mockImplementation(
@@ -713,19 +711,6 @@ describe("workpool property tests", () => {
       },
       { poisonedJob: true },
     );
-    const buggy = [
-      // finishAllScheduledFunctions gives up: the main loop keeps polling
-      // the running slot that never frees.
-      "did not quiesce",
-      "after drain, work still has rows for j0",
-      "after drain, running still has rows for j0",
-      'j0: status {"previousAttempts":0,"state":"running"}, expected finished',
-      "j0: onComplete committed 0 times",
-    ];
-    expect(
-      errors.map((e) =>
-        e.startsWith("did not quiesce") ? "did not quiesce" : e,
-      ),
-    ).toEqual(showKnownBugs ? [] : buggy);
+    expect(errors).toEqual([]);
   }, 60_000);
 });
