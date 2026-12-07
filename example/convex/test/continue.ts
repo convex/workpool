@@ -255,7 +255,10 @@ export const enqueueCountQuery = mutation({
   },
 });
 
-/** Reschedules the first try of each step, then continues to step 2. */
+/**
+ * Each step reschedules on its first try and fails with an ordinary error on
+ * its second, then on its third continues to step 2 (or finishes there).
+ */
 export const mixedAction = internalAction({
   args: { step: v.number() },
   handler: async (ctx, { step }) => {
@@ -265,6 +268,9 @@ export const mixedAction = internalAction({
     );
     if (tries === 1) {
       throw new RescheduleError({ delayMs: 1_000 });
+    }
+    if (tries === 2) {
+      throw new Error(`step ${step} failed once`);
     }
     if (step >= 2) return step;
     return continueWith({ step: step + 1 });
@@ -364,5 +370,31 @@ export const completions = query({
       const { kind: _, ...rest } = doc.misc;
       return [rest];
     });
+  },
+});
+
+/**
+ * A mutation job that writes a step, then continues with an arg key that
+ * complete's v.record validator rejects. The cast gets past the enqueue
+ * methods' type check, which rejects `_cursor` as a key the job's args don't
+ * have, as a spread document's `_id` might be.
+ */
+export const underscoreKeyMutation = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    await ctx.db.insert("data", { misc: { kind: STEP_EVENT, step: 1 } });
+    return continueWith({ _cursor: "next" }) as unknown as number;
+  },
+});
+
+export const enqueueUnderscoreKey = mutation({
+  args: {},
+  handler: async (ctx): Promise<WorkId> => {
+    return await smallPool.enqueueMutation(
+      ctx,
+      internal.test.continue.underscoreKeyMutation,
+      {},
+      { onComplete: internal.test.continue.recordCompletion, context: null },
+    );
   },
 });

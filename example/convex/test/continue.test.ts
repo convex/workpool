@@ -170,13 +170,16 @@ describe("continueWith", () => {
   });
 
   test("mixes RescheduleError and continueWith in one job", async () => {
-    // maxAttempts: 1 means any counted failure would end the job; neither
-    // reschedules nor steps use up that attempt.
-    await t.mutation(api.test.continue.enqueueMixed, { maxAttempts: 1 });
+    // Each step reschedules once, then fails once with an ordinary error.
+    // With maxAttempts: 2 the job only finishes if the reschedule doesn't use
+    // up an attempt and step 2 doesn't inherit step 1's failure.
+    await t.mutation(api.test.continue.enqueueMixed, { maxAttempts: 2 });
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-    expect(await t.query(api.test.continue.steps, {})).toEqual([1, 1, 2, 2]);
+    expect(await t.query(api.test.continue.steps, {})).toEqual([
+      1, 1, 1, 2, 2, 2,
+    ]);
     expect(await t.query(api.test.continue.completions, {})).toEqual([
       { result: "success", value: 2 },
     ]);
@@ -200,6 +203,25 @@ describe("continueWith", () => {
     ]);
     expect(completions[0]!.error).toMatch(/without an args object/);
     // Not left in `running` by a rejected complete call.
+    expect(await t.query(api.example.status, { id })).toEqual({
+      state: "finished",
+    });
+  });
+
+  test("fails a mutation that continues with an arg key Convex rejects", async () => {
+    // getContinuation used to accept `_cursor`; complete's v.record validator
+    // then rejected it after the mutation committed.
+    const id = await t.mutation(api.test.continue.enqueueUnderscoreKey, {});
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(await t.query(api.test.continue.steps, {})).toEqual([1]);
+    const completions = await t.query(api.test.continue.completions, {});
+    expect(completions).toEqual([
+      expect.objectContaining({ result: "failed" }),
+    ]);
+    expect(completions[0]!.error).toMatch(/can't have the key "_cursor"/);
+    expect(completions[0]!.error).toMatch(/writes were committed/);
     expect(await t.query(api.example.status, { id })).toEqual({
       state: "finished",
     });

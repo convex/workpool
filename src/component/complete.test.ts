@@ -192,69 +192,77 @@ describe("complete", () => {
       });
     });
 
-    it("keeps the old payload if storing the next step's payload fails", async () => {
-      // The context alone goes in a payload document; the next step's 20 KB
-      // args join it, which layoutPayload accepts. The combined payload is
-      // under 1 MiB, so the insert failure below is injected, to exercise
-      // continueWithArgs inserting the new payload before it deletes the old
-      // one: onComplete still gets the context from the old payload.
-      const context = "c".repeat(600_000);
-      const workId = await t.mutation(api.lib.enqueue, {
-        fnHandle: "testHandle",
-        fnName: "testFunction",
-        fnArgs: {},
-        fnType: "action",
-        runAt: Date.now(),
-        config: { maxParallelism: 10, logLevel: "WARN" },
-        onComplete: { fnHandle: "testOnComplete", context },
-      });
-      const schedulerSpy = vi.fn();
-      await t.run(async (ctx) => {
-        const db = new Proxy(ctx.db, {
-          get(target, prop, receiver) {
-            if (prop === "insert") {
-              return (table: string, doc: object) => {
-                if (table === "payload") {
-                  throw new Error("Value is too large");
-                }
-                return target.insert(table as never, doc as never);
-              };
-            }
-            const value = Reflect.get(target, prop, receiver);
-            return typeof value === "function" ? value.bind(target) : value;
-          },
+    it.each(["action", "mutation"] as const)(
+      "keeps the old payload if storing the next step's payload fails (%s)",
+      async (fnType) => {
+        // The context alone goes in a payload document; the next step's 20 KB
+        // args join it, which layoutPayload accepts. The combined payload is
+        // under 1 MiB, so the insert failure below is injected, to exercise
+        // continueWithArgs inserting the new payload before it deletes the old
+        // one: onComplete still gets the context from the old payload.
+        const context = "c".repeat(600_000);
+        const workId = await t.mutation(api.lib.enqueue, {
+          fnHandle: "testHandle",
+          fnName: "testFunction",
+          fnArgs: {},
+          fnType,
+          runAt: Date.now(),
+          config: { maxParallelism: 10, logLevel: "WARN" },
+          onComplete: { fnHandle: "testOnComplete", context },
         });
-        await completeHandler(
-          {
-            ...ctx,
-            db,
-            scheduler: { ...ctx.scheduler, runAfter: schedulerSpy },
-          },
-          {
-            jobs: [
-              {
-                workId,
-                runResult: { kind: "success", returnValue: null },
-                attempt: 0,
-                continueWith: { args: { a: "x".repeat(20_000) }, delayMs: 0 },
-              },
-            ],
-          },
-        );
-      });
-      expect(schedulerSpy).toHaveBeenCalledWith(
-        0,
-        "testOnComplete",
-        expect.objectContaining({
-          workId,
-          context,
-          result: expect.objectContaining({
-            kind: "failed",
-            error: expect.stringMatching(/Value is too large/),
+        const schedulerSpy = vi.fn();
+        await t.run(async (ctx) => {
+          const db = new Proxy(ctx.db, {
+            get(target, prop, receiver) {
+              if (prop === "insert") {
+                return (table: string, doc: object) => {
+                  if (table === "payload") {
+                    throw new Error("Value is too large");
+                  }
+                  return target.insert(table as never, doc as never);
+                };
+              }
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+          await completeHandler(
+            {
+              ...ctx,
+              db,
+              scheduler: { ...ctx.scheduler, runAfter: schedulerSpy },
+            },
+            {
+              jobs: [
+                {
+                  workId,
+                  runResult: { kind: "success", returnValue: null },
+                  attempt: 0,
+                  continueWith: { args: { a: "x".repeat(20_000) }, delayMs: 0 },
+                },
+              ],
+            },
+          );
+        });
+        expect(schedulerSpy).toHaveBeenCalledWith(
+          0,
+          "testOnComplete",
+          expect.objectContaining({
+            workId,
+            context,
+            result: expect.objectContaining({
+              kind: "failed",
+              error:
+                fnType === "mutation"
+                  ? expect.stringMatching(
+                      /Value is too large.*The mutation's writes were committed\./,
+                    )
+                  : expect.not.stringMatching(/writes were committed/),
+            }),
           }),
-        }),
-      );
-    });
+        );
+      },
+    );
 
     it("deletes the next step's payload if patching the work fails", async () => {
       // continueWithArgs inserts the next step's payload, then patches the

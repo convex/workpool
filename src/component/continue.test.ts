@@ -55,4 +55,26 @@ describe("continueWith", () => {
       });
     }
   });
+
+  it("caps a hand-built Infinity delay at four years", () => {
+    const marker = { ...continueWith({}) };
+    expect(getContinuation({ ...marker, delayMs: Infinity })).toEqual({
+      args: {},
+      delayMs: MAX_SCHEDULE_AHEAD_MS,
+    });
+  });
+
+  it("reports an error for arg keys v.record rejects", () => {
+    // complete's v.record(v.string(), v.any()) validator would reject these
+    // after the job ran, so the job fails with this error instead.
+    for (const key of ["_cursor", "$x", "", "caf\u00e9"]) {
+      expect(getContinuation(continueWith({ [key]: 1 }))).toEqual({
+        error: expect.stringMatching(/can't have the key/),
+      });
+    }
+    expect(getContinuation(continueWith({ cursor_: 1 }))).toEqual({
+      args: { cursor_: 1 },
+      delayMs: 0,
+    });
+  });
 });

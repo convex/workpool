@@ -3,8 +3,14 @@ import { clampDelayMs } from "./shared.js";
 
 const CONTINUE_MARKER = "__convexWorkpoolContinue";
 
-/** What {@link continueWith} accepts: Convex values, or undefined. */
-export type ContinuationArgs = Record<string, Value | undefined>;
+/**
+ * What {@link continueWith} accepts: an object whose values are Convex values
+ * or undefined. A mapped type rather than `Record<string, ...>`, so args
+ * declared as a TypeScript interface, which has no index signature, fit too.
+ */
+export type ContinuationArgs<Args> = {
+  [K in keyof Args]: Value | undefined;
+};
 
 /**
  * Returned from a workpool job by {@link continueWith}. Workpool runs the job
@@ -13,7 +19,7 @@ export type ContinuationArgs = Record<string, Value | undefined>;
 // Args allows `undefined` values so arg objects with optional properties
 // (`{ cursor?: string }`) type-check, while still rejecting values Convex
 // can't pass as function arguments, such as functions.
-export type Continuation<Args extends ContinuationArgs> = {
+export type Continuation<Args extends ContinuationArgs<Args>> = {
   readonly [CONTINUE_MARKER]: true;
   args: Args;
   delayMs: number;
@@ -46,7 +52,7 @@ export type Continuation<Args extends ContinuationArgs> = {
  *   years. (Enqueue treats a `runAt` over four years out differently: it
  *   logs an error and runs the job one year from now.)
  */
-export function continueWith<Args extends ContinuationArgs>(
+export function continueWith<Args extends ContinuationArgs<Args>>(
   args: Args,
   options?: { delayMs?: number },
 ): Continuation<Args> {
@@ -81,11 +87,11 @@ export const vContinuation = v.object({
  * If `value` came from {@link continueWith}, returns its args and delay.
  * Returns `{ error }` if `value` has the continueWith marker but no usable
  * `args`, so the worker fails the job instead of treating the marker object
- * as its final result. `args` must be a plain object: an array or an
- * ArrayBuffer would pass a looser check here, then fail `complete`'s
- * `v.record` validator and leave the job stuck in `running`. The delay is
- * clamped again here because the value can be built by hand, skipping
- * continueWith's check.
+ * as its final result. `args` must be a plain object whose keys `v.record`
+ * accepts: an array, an ArrayBuffer or a key like `_cursor` would pass a
+ * looser check here, then fail `complete`'s `v.record` validator after the
+ * job ran, leaving it stuck in `running`. The delay is clamped again here
+ * because the value can be built by hand, skipping continueWith's check.
  */
 export function getContinuation(
   value: unknown,
@@ -108,13 +114,37 @@ export function getContinuation(
       )}); use continueWith(args) to build it`,
     };
   }
+  const badKey = Object.keys(args).find((key) => !isValidRecordKey(key));
+  if (badKey !== undefined) {
+    // `complete`'s `v.record` validator rejects these keys after the job's
+    // function has already run (and, for a mutation, committed), so fail the
+    // job here with a clear error instead.
+    return {
+      error: `continueWith args can't have the key ${JSON.stringify(
+        badKey,
+      )}: keys must be non-empty ASCII and not start with "$" or "_"`,
+    };
+  }
   return {
     args,
-    delayMs:
-      typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs > 0
-        ? clampDelayMs(delayMs)
-        : 0,
+    // clampDelayMs caps Infinity at four years and maps NaN and negative
+    // delays to 0.
+    delayMs: typeof delayMs === "number" ? clampDelayMs(delayMs) : 0,
   };
+}
+
+/**
+ * The keys `v.record(v.string(), ...)` accepts, per its docs in
+ * convex/values: non-empty, ASCII only, not starting with "$" or "_".
+ */
+function isValidRecordKey(key: string): boolean {
+  return (
+    key.length > 0 &&
+    !key.startsWith("$") &&
+    !key.startsWith("_") &&
+    // eslint-disable-next-line no-control-regex
+    /^[\x00-\x7f]*$/.test(key)
+  );
 }
 
 /** True for `{...}` objects, the only kind Convex accepts as function args. */

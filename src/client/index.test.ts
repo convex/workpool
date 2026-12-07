@@ -7,6 +7,7 @@ import {
   makeFunctionReference,
   type DataModelFromSchemaDefinition,
   type FunctionArgs,
+  type FunctionReference,
   type GenericDataModel,
   type GenericMutationCtx,
 } from "convex/server";
@@ -992,4 +993,63 @@ test("generated enqueue types match the component validators", () => {
   expectTypeOf<
     FunctionArgs<WorkpoolComponent["lib"]["enqueueBatch"]>
   >().toEqualTypeOf<FunctionArgs<typeof api.lib.enqueueBatch>>();
+});
+
+// Registered so the references have the types codegen gives them; the
+// handlers never run.
+const _literalStepJob = internalActionGeneric({
+  args: { phase: v.union(v.literal("scan"), v.literal("delete")) },
+  handler: async (_ctx, { phase }) =>
+    phase === "scan" ? continueWith({ phase: "delete" }) : 1,
+});
+const _extraKeyJob = internalActionGeneric({
+  args: { n: v.number() },
+  handler: async (_ctx, { n }) => (n > 1 ? 1 : continueWith({ n, extra: 1 })),
+});
+type StepRefs = ApiFromModules<{
+  jobs: {
+    literalStepJob: typeof _literalStepJob;
+    extraKeyJob: typeof _extraKeyJob;
+  };
+}>["jobs"];
+
+test("continueWith args checks accept valid patterns and reject extra keys", () => {
+  // tsc checks these call sites; the functions are never invoked at runtime.
+  expectTypeOf(
+    (
+      pool: Workpool,
+      ctx: MutationCtx,
+      refs: StepRefs,
+      flag: boolean,
+      wrapped: FunctionReference<"action", "internal", { n: number }, string>,
+    ) => {
+      // A literal-union arg: continueWith({ phase: "delete" }) fits.
+      void pool.enqueueAction(ctx, refs.literalStepJob, { phase: "scan" });
+      // Explicit type arguments, as before the continuation check existed.
+      void pool.enqueueAction<{ n: number }, unknown, string>(ctx, wrapped, {
+        n: 1,
+      });
+      // A union of references with different return types.
+      const numberAction = makeFunctionReference<
+        "action",
+        { n: number },
+        number
+      >("work:numberAction");
+      void pool.enqueueAction(ctx, flag ? wrapped : numberAction, { n: 1 });
+      return pool.enqueueAction(
+        ctx,
+        // @ts-expect-error `extra` isn't one of the job's args.
+        refs.extraKeyJob,
+        { n: 0 },
+      );
+    },
+  ).returns.toEqualTypeOf<Promise<WorkId>>();
+});
+
+test("continueWith accepts args declared as an interface", () => {
+  interface StepArgs {
+    cursor?: string;
+  }
+  const args: StepArgs = { cursor: "a" };
+  expectTypeOf(continueWith(args)).toEqualTypeOf<Continuation<StepArgs>>();
 });

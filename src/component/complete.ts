@@ -141,11 +141,17 @@ export async function completeHandler(
         try {
           await continueWithArgs(ctx, console, work, job.continueWith.args);
         } catch (e) {
-          // The next step can't be stored, so the job fails here.
+          // The next step can't be stored, so the job fails here. A mutation
+          // step already committed its writes in runMutationWrapper; say so,
+          // since a failed result usually means the writes rolled back.
           console.error(`[complete] ${job.workId} can't continue: ${e}`);
+          const message = `Couldn't continue with new args: ${e instanceof Error ? e.message : String(e)}`;
           job.runResult = {
             kind: "failed",
-            error: `Couldn't continue with new args: ${e instanceof Error ? e.message : String(e)}`,
+            error:
+              work.fnType === "mutation"
+                ? `${message}. The mutation's writes were committed.`
+                : message,
           };
           job.nonRetryable = true;
           delete job.continueWith;
