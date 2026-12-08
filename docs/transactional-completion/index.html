@@ -1,0 +1,1768 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Transactional completion · Convex Workpool</title>
+    <meta
+      name="description"
+      content="How completeTransactionally commits Workpool work, its onComplete callback, and completion bookkeeping in one Convex transaction."
+    />
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --surface: #ffffff;
+        --surface-2: #f3f1ec;
+        --ink: #1d1b18;
+        --ink-2: #57524a;
+        --ink-3: #8a847a;
+        --line: #e4e0d8;
+        --accent: #c2410c;
+        --accent-soft: #fff1e8;
+        --ok: #15803d;
+        --ok-soft: #e8f6ec;
+        --bad: #b91c1c;
+        --bad-soft: #fdecec;
+        --warn: #a16207;
+        --warn-soft: #fdf6e3;
+        --info: #1d4ed8;
+        --info-soft: #eaf0fe;
+        --mono:
+          ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+        --sans:
+          ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, sans-serif;
+        --radius: 10px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #161513;
+          --surface: #1e1d1a;
+          --surface-2: #262420;
+          --ink: #f1eee8;
+          --ink-2: #bdb7ac;
+          --ink-3: #8a847a;
+          --line: #34312c;
+          --accent: #fb923c;
+          --accent-soft: #2e1f14;
+          --ok: #4ade80;
+          --ok-soft: #142a1c;
+          --bad: #f87171;
+          --bad-soft: #2f1616;
+          --warn: #facc15;
+          --warn-soft: #2b2512;
+          --info: #93b4fd;
+          --info-soft: #172038;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 16px/1.6 var(--sans);
+        -webkit-font-smoothing: antialiased;
+      }
+      a {
+        color: var(--accent);
+      }
+      code,
+      pre {
+        font-family: var(--mono);
+        font-size: 0.88em;
+      }
+      :not(pre) > code {
+        background: var(--surface-2);
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 0.05em 0.35em;
+      }
+      pre {
+        background: var(--surface-2);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 14px 16px;
+        overflow-x: auto;
+        line-height: 1.5;
+        margin: 0;
+      }
+      pre .k {
+        color: var(--accent);
+      }
+      pre .c {
+        color: var(--ink-3);
+      }
+      pre .hl {
+        background: var(--accent-soft);
+        display: inline-block;
+        width: 100%;
+      }
+
+      /* Layout */
+      .nav {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: color-mix(in srgb, var(--bg) 88%, transparent);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--line);
+      }
+      .nav-inner {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 10px 24px;
+        display: flex;
+        gap: 20px;
+        align-items: center;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+      .nav-inner strong {
+        font-size: 14px;
+        margin-right: 8px;
+      }
+      .nav-inner a {
+        color: var(--ink-2);
+        text-decoration: none;
+        font-size: 14px;
+      }
+      .nav-inner a:hover {
+        color: var(--accent);
+      }
+      main {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 0 24px 80px;
+      }
+      section {
+        padding: 56px 0 8px;
+        border-bottom: 1px solid var(--line);
+      }
+      section:last-of-type {
+        border-bottom: none;
+      }
+      h1 {
+        font-size: clamp(32px, 5vw, 48px);
+        line-height: 1.1;
+        letter-spacing: -0.02em;
+        margin: 0 0 16px;
+      }
+      h2 {
+        font-size: 28px;
+        letter-spacing: -0.01em;
+        margin: 0 0 8px;
+      }
+      h3 {
+        font-size: 18px;
+        margin: 28px 0 8px;
+      }
+      .eyebrow {
+        font: 600 12px/1 var(--sans);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--accent);
+        margin-bottom: 10px;
+      }
+      .lede {
+        font-size: 19px;
+        color: var(--ink-2);
+        max-width: 760px;
+      }
+      .muted {
+        color: var(--ink-2);
+      }
+      .small {
+        font-size: 14px;
+      }
+      .grid {
+        display: grid;
+        gap: 16px;
+      }
+      .g2 {
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      }
+      .g3 {
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 18px 20px;
+      }
+      .card h3 {
+        margin-top: 0;
+      }
+      .card p:last-child {
+        margin-bottom: 0;
+      }
+      .pill {
+        display: inline-block;
+        font: 600 12px/1 var(--sans);
+        padding: 5px 8px;
+        border-radius: 999px;
+        border: 1px solid transparent;
+      }
+      .pill.ok {
+        color: var(--ok);
+        background: var(--ok-soft);
+      }
+      .pill.bad {
+        color: var(--bad);
+        background: var(--bad-soft);
+      }
+      .pill.warn {
+        color: var(--warn);
+        background: var(--warn-soft);
+      }
+      .pill.info {
+        color: var(--info);
+        background: var(--info-soft);
+      }
+
+      /* Hero */
+      .hero {
+        padding-top: 64px;
+      }
+      .hero-code {
+        margin-top: 28px;
+        max-width: 760px;
+      }
+      .stats {
+        margin-top: 28px;
+      }
+      .stat {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 14px 16px;
+      }
+      .stat b {
+        display: block;
+        font-size: 22px;
+        letter-spacing: -0.01em;
+      }
+      .stat span {
+        color: var(--ink-2);
+        font-size: 14px;
+      }
+
+      /* Timelines */
+      .timeline {
+        margin-top: 12px;
+      }
+      .lane {
+        display: grid;
+        grid-template-columns: 150px 1fr;
+        gap: 12px;
+        align-items: center;
+        margin: 8px 0;
+      }
+      .lane-label {
+        font-size: 13px;
+        color: var(--ink-2);
+        text-align: right;
+      }
+      .track {
+        position: relative;
+        height: 40px;
+        border-radius: 8px;
+        background: repeating-linear-gradient(
+          90deg,
+          transparent 0 calc(10% - 1px),
+          var(--line) calc(10% - 1px) 10%
+        );
+      }
+      .tx {
+        position: absolute;
+        top: 4px;
+        bottom: 4px;
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        padding: 0 10px;
+        font: 600 12.5px/1.2 var(--sans);
+        overflow: hidden;
+        white-space: nowrap;
+        border: 1px solid;
+      }
+      .tx.a {
+        background: var(--info-soft);
+        color: var(--info);
+        border-color: color-mix(in srgb, var(--info) 35%, transparent);
+      }
+      .tx.b {
+        background: var(--ok-soft);
+        color: var(--ok);
+        border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+      }
+      .tx.c {
+        background: var(--accent-soft);
+        color: var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+      }
+      .tx.x {
+        background: var(--bad-soft);
+        color: var(--bad);
+        border-color: color-mix(in srgb, var(--bad) 35%, transparent);
+        border-style: dashed;
+      }
+      .tx.wait {
+        background: transparent;
+        color: var(--ink-3);
+        border-color: var(--line);
+        border-style: dashed;
+        font-weight: 500;
+      }
+      .gap-note {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        font-size: 12px;
+        color: var(--bad);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      /* Explorer */
+      .explorer {
+        display: grid;
+        grid-template-columns: minmax(260px, 340px) 1fr;
+        gap: 20px;
+        margin-top: 20px;
+      }
+      @media (max-width: 760px) {
+        .explorer {
+          grid-template-columns: 1fr;
+        }
+        .lane {
+          grid-template-columns: 1fr;
+        }
+        .lane-label {
+          text-align: left;
+        }
+      }
+      fieldset {
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface);
+        margin: 0 0 12px;
+        padding: 12px 14px 14px;
+      }
+      legend {
+        font: 600 13px/1 var(--sans);
+        color: var(--ink-2);
+        padding: 0 4px;
+      }
+      .seg {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .seg label {
+        flex: 1;
+        min-width: 120px;
+      }
+      .seg input {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+      }
+      .seg span {
+        display: block;
+        text-align: center;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 14px;
+        background: var(--surface-2);
+        user-select: none;
+      }
+      .seg input:checked + span {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .seg input:focus-visible + span {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      fieldset.disabled {
+        opacity: 0.45;
+      }
+      .outcome {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 18px 20px;
+      }
+      .outcome h3 {
+        margin: 0 0 4px;
+      }
+      .rows {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 8px 16px;
+        margin: 16px 0;
+        align-items: baseline;
+      }
+      .rows dt {
+        color: var(--ink-2);
+        font-size: 14px;
+      }
+      .rows dd {
+        margin: 0;
+      }
+      .verdict {
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 15px;
+      }
+      .verdict.ok {
+        background: var(--ok-soft);
+      }
+      .verdict.bad {
+        background: var(--bad-soft);
+      }
+      .verdict.warn {
+        background: var(--warn-soft);
+      }
+
+      /* Tables */
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface);
+        margin-top: 16px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 14.5px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      tr:last-child td {
+        border-bottom: none;
+      }
+      th {
+        font-size: 12.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--ink-2);
+        background: var(--surface-2);
+        font-weight: 600;
+      }
+      td.y,
+      td.n,
+      td.p {
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      td.y {
+        color: var(--ok);
+      }
+      td.n {
+        color: var(--bad);
+      }
+      td.p {
+        color: var(--warn);
+      }
+      tr.us td {
+        background: var(--accent-soft);
+      }
+      td .sub {
+        display: block;
+        font-weight: 400;
+        color: var(--ink-2);
+        font-size: 13px;
+        white-space: normal;
+      }
+
+      /* Trade-off cards */
+      .tradeoff {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        overflow: hidden;
+        background: var(--surface);
+        margin-top: 14px;
+      }
+      .tradeoff > div {
+        padding: 16px 18px;
+      }
+      .tradeoff > div + div {
+        border-left: 1px solid var(--line);
+      }
+      .tradeoff h4 {
+        margin: 0 0 6px;
+        font-size: 13px;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+      }
+      .tradeoff .gain h4 {
+        color: var(--ok);
+      }
+      .tradeoff .cost h4 {
+        color: var(--bad);
+      }
+      .tradeoff p {
+        margin: 0;
+      }
+      .tradeoff-title {
+        grid-column: 1 / -1;
+        background: var(--surface-2);
+        font-weight: 600;
+        border-bottom: 1px solid var(--line);
+      }
+      @media (max-width: 680px) {
+        .tradeoff {
+          grid-template-columns: 1fr;
+        }
+        .tradeoff > div + div {
+          border-left: none;
+          border-top: 1px solid var(--line);
+        }
+      }
+
+      /* Decision guide */
+      .decide {
+        counter-reset: q;
+        list-style: none;
+        padding: 0;
+        margin: 16px 0 0;
+      }
+      .decide li {
+        counter-increment: q;
+        position: relative;
+        padding: 14px 16px 14px 56px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        margin-bottom: 10px;
+      }
+      .decide li::before {
+        content: counter(q);
+        position: absolute;
+        left: 16px;
+        top: 14px;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 700;
+        display: grid;
+        place-items: center;
+        font-size: 14px;
+      }
+      .tabs {
+        display: flex;
+        gap: 6px;
+        margin: 18px 0 10px;
+        flex-wrap: wrap;
+      }
+      .tabs button {
+        font: 500 14px var(--sans);
+        padding: 7px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--surface-2);
+        color: var(--ink);
+        cursor: pointer;
+      }
+      .tabs button[aria-selected="true"] {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .tabpanel[hidden] {
+        display: none;
+      }
+      footer {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 24px;
+        color: var(--ink-3);
+        font-size: 13px;
+      }
+      ol.sources {
+        font-size: 14px;
+        color: var(--ink-2);
+        padding-left: 20px;
+      }
+      ol.sources li {
+        margin: 4px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <nav class="nav" aria-label="Sections">
+      <div class="nav-inner">
+        <strong>completeTransactionally</strong>
+        <a href="#problem">Problem</a>
+        <a href="#how">How it works</a>
+        <a href="#explore">Explore</a>
+        <a href="#ergonomics">Ergonomics</a>
+        <a href="#tradeoffs">Trade-offs</a>
+        <a href="#when">When to use</a>
+        <a href="#landscape">Landscape</a>
+        <a href="#sources">Sources</a>
+      </div>
+    </nav>
+
+    <main>
+      <!-- Hero -->
+      <section class="hero">
+        <div class="eyebrow">Convex Workpool · Feature explainer</div>
+        <h1>Work and its callback succeed together, or neither does.</h1>
+        <p class="lede">
+          <code>completeTransactionally: true</code> runs a successful mutation,
+          its <code>onComplete</code> callback, and Workpool's completion
+          bookkeeping in a <strong>single Convex transaction</strong>. You can
+          no longer end up with work that succeeded but a callback that never
+          applied its writes.
+        </p>
+        <pre
+          class="hero-code"
+        ><code>await pool.enqueueMutation(ctx, internal.orders.charge, { orderId }, {
+  onComplete: internal.orders.onCharged,
+  context: { orderId },
+<span class="hl">  completeTransactionally: true,</span>
+});</code></pre>
+        <div class="grid g3 stats">
+          <div class="stat">
+            <b>1 scheduled mutation</b>
+            <span
+              >on success, instead of 3: wrapper, <code>complete</code>,
+              callback</span
+            >
+          </div>
+          <div class="stat">
+            <b>0 split outcomes</b>
+            <span>a callback that throws rolls the work back too</span>
+          </div>
+          <div class="stat">
+            <b>Mutations &amp; queries</b>
+            <span>actions are rejected at the type level and at runtime</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Problem -->
+      <section id="problem">
+        <div class="eyebrow">The problem</div>
+        <h2>The gap between "done" and "followed up"</h2>
+        <p class="muted" style="max-width: 760px">
+          Enqueueing with Workpool is already transactional: if the mutation
+          that calls <code>enqueueMutation</code> rolls back, the job never
+          existed. Completion is where things split. By default the job, the
+          completion record, and the <code>onComplete</code> callback each
+          commit in their own transaction. Usually that's what you want: three
+          small transactions conflict less than one big one. It does leave a
+          window, though.
+        </p>
+        <div class="grid g2" style="margin-top: 20px">
+          <div class="card">
+            <span class="pill bad">Default</span>
+            <h3 style="margin-top: 10px">Callback throws after work commits</h3>
+            <p class="muted">
+              <code>charge</code> marks the order paid.
+              <code>onCharged</code> tries to create the shipment and throws.
+              The order stays paid, the Workpool status reads <em>finished</em>,
+              and no shipment exists. Something else now has to notice and
+              repair that.
+            </p>
+          </div>
+          <div class="card">
+            <span class="pill ok">Transactional</span>
+            <h3 style="margin-top: 10px">Same failure, nothing half-applied</h3>
+            <p class="muted">
+              The callback's error rolls back the whole wrapper, including
+              <code>charge</code>'s writes. Recovery then reports the job as
+              <em>failed</em> and runs the callback once more with
+              <code>result.kind === "failed"</code>, so your code sees the true
+              state: not charged, not shipped.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- How it works -->
+      <section id="how">
+        <div class="eyebrow">How it works</div>
+        <h2>One wrapper, nested calls, reserved headroom</h2>
+        <p class="muted" style="max-width: 760px">
+          Workpool already runs each mutation inside an internal wrapper
+          mutation. With the option set, the wrapper calls your function as a
+          nested transaction and then calls the completion handler
+          <em>directly</em>, without scheduling it. The completion handler runs
+          your callback as another nested call. Because every nested call
+          belongs to the wrapper's transaction, they all commit together or not
+          at all.
+        </p>
+
+        <h3>Success: default vs. transactional</h3>
+        <div
+          class="timeline"
+          role="img"
+          aria-label="Default mode uses three separate transactions; transactional mode uses one."
+        >
+          <div class="lane">
+            <div class="lane-label">Default</div>
+            <div class="track">
+              <div class="tx a" style="left: 0; width: 28%">wrapper + work</div>
+              <div class="tx b" style="left: 33%; width: 24%">complete</div>
+              <div class="tx c" style="left: 62%; width: 26%">onComplete</div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-label">Transactional</div>
+            <div class="track">
+              <div class="tx a" style="left: 0; width: 46%">
+                wrapper → work → complete → onComplete
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="small muted">
+          Each box is one committed transaction. In the default lane, a failure
+          in a later box can't undo an earlier one.
+        </p>
+
+        <h3>Callback throws</h3>
+        <div
+          class="timeline"
+          role="img"
+          aria-label="In default mode the work commits and the callback fails. In transactional mode everything rolls back and recovery reports a failure."
+        >
+          <div class="lane">
+            <div class="lane-label">Default</div>
+            <div class="track">
+              <div class="tx a" style="left: 0; width: 28%">
+                work ✓ committed
+              </div>
+              <div class="tx b" style="left: 33%; width: 24%">complete ✓</div>
+              <div class="tx x" style="left: 62%; width: 26%">onComplete ✗</div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-label">Transactional</div>
+            <div class="track">
+              <div class="tx x" style="left: 0; width: 30%">
+                all rolled back ✗
+              </div>
+              <div class="tx wait" style="left: 32%; width: 40%">
+                slot held · recovery picks it up after ≥ 5 min
+              </div>
+              <div class="tx c" style="left: 74%; width: 26%">
+                onComplete("failed")
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid g3" style="margin-top: 24px">
+          <div class="card">
+            <h3>Shared transaction budget</h3>
+            <p class="muted small">
+              The work and the callback share one transaction's limits. Before
+              each nested call, Workpool reads the remaining budget with
+              <code>ctx.meta.getTransactionMetrics()</code> and passes nested
+              <code>transactionLimits</code> that hold back room for
+              bookkeeping. If the work overruns its share, it fails cleanly
+              instead of leaving bookkeeping no room to commit.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Failures take the old path</h3>
+            <p class="muted small">
+              If the work throws, its nested writes roll back and the wrapper
+              schedules a normal failure completion, as before. The wrapper
+              records that completion's ID on the work, so lost-completion
+              recovery can rerun it once and dead-letter it if it fails again.
+              Failure and cancellation callbacks never run transactionally.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Queries read a stable snapshot</h3>
+            <p class="muted small">
+              Opted-in queries are scheduled one per mutation wrapper and run
+              with <code>useStaleSnapshot: true</code>. Their reads don't add
+              conflicts to the completion transaction, so a concurrent write
+              can't force a retry. The cost: the result may be stale by the time
+              the callback commits.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Explorer -->
+      <section id="explore">
+        <div class="eyebrow">Explore</div>
+        <h2>What commits when something fails?</h2>
+        <p class="muted">
+          Pick a mode and an outcome. These cases match the behavior covered by
+          the component's tests.
+        </p>
+        <div class="explorer">
+          <form id="explorer-form" onsubmit="return false;">
+            <fieldset>
+              <legend>Mode</legend>
+              <div class="seg">
+                <label
+                  ><input type="radio" name="mode" value="default" /><span
+                    >Default</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="mode" value="tx" checked /><span
+                    >Transactional</span
+                  ></label
+                >
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Enqueued function</legend>
+              <div class="seg">
+                <label
+                  ><input
+                    type="radio"
+                    name="fn"
+                    value="mutation"
+                    checked
+                  /><span>Mutation</span></label
+                >
+                <label
+                  ><input type="radio" name="fn" value="query" /><span
+                    >Query</span
+                  ></label
+                >
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Work</legend>
+              <div class="seg">
+                <label
+                  ><input type="radio" name="work" value="ok" checked /><span
+                    >Succeeds</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="work" value="throw" /><span
+                    >Throws</span
+                  ></label
+                >
+              </div>
+            </fieldset>
+            <fieldset id="cb-fieldset">
+              <legend>Success callback</legend>
+              <div class="seg">
+                <label
+                  ><input type="radio" name="cb" value="ok" checked /><span
+                    >Commits</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="cb" value="throw" /><span
+                    >Throws</span
+                  ></label
+                >
+              </div>
+            </fieldset>
+          </form>
+          <div class="outcome" aria-live="polite">
+            <h3 id="o-title"></h3>
+            <div id="o-sub" class="muted small"></div>
+            <dl class="rows">
+              <dt>Work's writes</dt>
+              <dd id="o-work"></dd>
+              <dt>Success callback's writes</dt>
+              <dd id="o-cb"></dd>
+              <dt>Final status</dt>
+              <dd id="o-status"></dd>
+              <dt>Callback runs with</dt>
+              <dd id="o-kind"></dd>
+              <dt>Function runs</dt>
+              <dd id="o-count"></dd>
+              <dt>Concurrency slot</dt>
+              <dd id="o-slot"></dd>
+            </dl>
+            <div id="o-verdict" class="verdict"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Ergonomics -->
+      <section id="ergonomics">
+        <div class="eyebrow">Ergonomics</div>
+        <h2>One option, same callback shape</h2>
+        <p class="muted" style="max-width: 760px">
+          There are three ways to "do something after the work succeeds". The
+          new option keeps the callback as its own reusable function, with the
+          same <code>vOnCompleteValidator</code> arguments and the same
+          <code>context</code> passing, and moves only the commit boundary.
+        </p>
+        <div class="tabs" role="tablist" aria-label="Approaches">
+          <button
+            role="tab"
+            aria-selected="true"
+            aria-controls="t-tx"
+            id="b-tx"
+          >
+            completeTransactionally
+          </button>
+          <button
+            role="tab"
+            aria-selected="false"
+            aria-controls="t-default"
+            id="b-default"
+          >
+            Default onComplete
+          </button>
+          <button
+            role="tab"
+            aria-selected="false"
+            aria-controls="t-inline"
+            id="b-inline"
+          >
+            Inline at the end of the mutation
+          </button>
+          <button
+            role="tab"
+            aria-selected="false"
+            aria-controls="t-query"
+            id="b-query"
+          >
+            Queries
+          </button>
+        </div>
+        <div class="tabpanel" role="tabpanel" id="t-tx" aria-labelledby="b-tx">
+          <pre><code><span class="c">// The work stays generic; the follow-up belongs to the caller.</span>
+<span class="k">await</span> pool.enqueueMutation(ctx, internal.orders.charge, { orderId }, {
+  onComplete: internal.orders.onCharged,
+  onCompleteExcludeKinds: [<span class="k">"canceled"</span>],
+  context: { orderId },
+<span class="hl">  completeTransactionally: true,</span>
+});
+
+<span class="k">export const</span> onCharged = pool.defineOnComplete&lt;DataModel&gt;({
+  context: v.object({ orderId: v.id(<span class="k">"orders"</span>) }),
+  handler: <span class="k">async</span> (ctx, { context, result }) =&gt; {
+    <span class="c">// On success this runs in the same transaction as `charge`,</span>
+    <span class="c">// so it can read the order `charge` just updated.</span>
+    <span class="k">if</span> (result.kind === <span class="k">"success"</span>) {
+      <span class="k">await</span> ctx.db.insert(<span class="k">"shipments"</span>, { orderId: context.orderId });
+    } <span class="k">else</span> {
+      <span class="k">await</span> ctx.db.patch(<span class="k">"orders"</span>, context.orderId, { state: <span class="k">"needsAttention"</span> });
+    }
+  },
+});</code></pre>
+          <p class="small muted">
+            Works the same way with <code>enqueueMutationBatch</code>; each item
+            is still its own transaction. Omitting the callback, or excluding
+            <code>"success"</code>, still commits the bookkeeping with the work,
+            without a separate <code>complete</code> run.
+          </p>
+        </div>
+        <div
+          class="tabpanel"
+          role="tabpanel"
+          id="t-default"
+          aria-labelledby="b-default"
+          hidden
+        >
+          <pre><code><span class="k">await</span> pool.enqueueMutation(ctx, internal.orders.charge, { orderId }, {
+  onComplete: internal.orders.onCharged,
+  context: { orderId },
+});
+<span class="c">// charge commits → complete commits → onCharged commits.</span>
+<span class="c">// Smallest transactions and fewest conflicts, but onCharged can fail</span>
+<span class="c">// after charge's writes are already permanent.</span></code></pre>
+          <p class="small muted">
+            Still the default, and still the right choice when the follow-up is
+            best-effort or idempotent, or when the work is an action.
+          </p>
+        </div>
+        <div
+          class="tabpanel"
+          role="tabpanel"
+          id="t-inline"
+          aria-labelledby="b-inline"
+          hidden
+        >
+          <pre><code><span class="k">export const</span> chargeAndShip = internalMutation({
+  args: { orderId: v.id(<span class="k">"orders"</span>) },
+  handler: <span class="k">async</span> (ctx, { orderId }) =&gt; {
+    <span class="k">await</span> charge(ctx, orderId);
+    <span class="k">await</span> ctx.db.insert(<span class="k">"shipments"</span>, { orderId }); <span class="c">// same transaction</span>
+  },
+});</code></pre>
+          <p class="small muted">
+            Atomic and fully typed, with no extra function call, but the work
+            and its follow-up are now one function. You lose the decoupling
+            Workpool's callbacks give you: one generic work function with
+            different callbacks and <code>context</code> per call site, and a
+            single callback that also handles <code>"failed"</code> and
+            <code>"canceled"</code>.
+          </p>
+        </div>
+        <div
+          class="tabpanel"
+          role="tabpanel"
+          id="t-query"
+          aria-labelledby="b-query"
+          hidden
+        >
+          <pre><code><span class="k">await</span> pool.enqueueQuery(ctx, internal.reports.findOverdue, args, {
+  onComplete: internal.reports.saveOverdue,
+<span class="hl">  completeTransactionally: true,</span>
+});
+<span class="c">// The callback and bookkeeping commit together. The query's reads</span>
+<span class="c">// come from an independent snapshot, so re-read anything that must</span>
+<span class="c">// still be current inside saveOverdue.</span></code></pre>
+          <p class="small muted">
+            Without the option, queued queries keep running through the action
+            batch worker. They now also use independent snapshots.
+          </p>
+        </div>
+
+        <h3>Guardrails in the types</h3>
+        <div class="grid g2">
+          <pre><code><span class="c">// ✗ Type error: actions can't complete transactionally.</span>
+pool.enqueueAction(ctx, internal.email.send, args, {
+  completeTransactionally: true,
+<span class="c">//~~~~~~~~~~~~~~~~~~~~~~~ Type 'true' is not assignable to type 'undefined'</span>
+});</code></pre>
+          <div class="card small">
+            <p style="margin-top: 0">
+              Action enqueue options declare
+              <code>completeTransactionally?: never</code>. The component also
+              rejects the flag on action work at runtime, and batch enqueue
+              validates every item before writing any of them, so a mixed batch
+              can't half-enqueue.
+            </p>
+            <p class="muted">
+              Stored and scheduled fields are optional, so jobs queued before an
+              upgrade keep running unchanged.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Trade-offs -->
+      <section id="tradeoffs">
+        <div class="eyebrow">Trade-offs</div>
+        <h2>What you gain, what you give up</h2>
+        <p class="muted" style="max-width: 760px">
+          The default stays the default for a reason. Each gain below has a
+          matching cost.
+        </p>
+
+        <div class="tradeoff">
+          <div class="tradeoff-title">Atomicity vs. failure latency</div>
+          <div class="gain">
+            <h4>Gain</h4>
+            <p>
+              No split outcome: the work, the callback, and the status change
+              commit together. The callback can read the work's writes.
+            </p>
+          </div>
+          <div class="cost">
+            <h4>Cost</h4>
+            <p>
+              When the callback fails, the whole wrapper fails. Recovery only
+              looks at jobs that started at least 5 minutes ago, and it scans
+              about once a minute, so the job holds its concurrency slot for
+              several minutes before it is reported as failed.
+            </p>
+          </div>
+        </div>
+
+        <div class="tradeoff">
+          <div class="tradeoff-title">
+            Fewer invocations vs. a bigger transaction
+          </div>
+          <div class="gain">
+            <h4>Gain</h4>
+            <p>
+              The success path runs one scheduled mutation instead of three. No
+              separate <code>complete</code> or callback is scheduled, which
+              means less scheduler traffic and fewer function calls.
+            </p>
+          </div>
+          <div class="cost">
+            <h4>Cost</h4>
+            <p>
+              The work and callback read sets merge into one transaction. A
+              concurrent write to anything either of them read retries both.
+              Under contention that means more OCC retries than three small
+              transactions would have.
+            </p>
+          </div>
+        </div>
+
+        <div class="tradeoff">
+          <div class="tradeoff-title">
+            Bounded bookkeeping vs. a shared budget
+          </div>
+          <div class="gain">
+            <h4>Gain</h4>
+            <p>
+              Nested limits hold back room for completion bookkeeping, so an
+              oversized callback fails on its own nested limit instead of
+              breaking bookkeeping in a confusing way.
+            </p>
+          </div>
+          <div class="cost">
+            <h4>Cost</h4>
+            <p>
+              Work that fits in a transaction by itself may not fit alongside
+              its callback and the reserve. Very large jobs may need to stay on
+              the default path.
+            </p>
+          </div>
+        </div>
+
+        <div class="tradeoff">
+          <div class="tradeoff-title">
+            Queries: no read conflicts vs. stale results
+          </div>
+          <div class="gain">
+            <h4>Gain</h4>
+            <p>
+              Query reads never invalidate the completion transaction, so a busy
+              table can't keep the callback retrying.
+            </p>
+          </div>
+          <div class="cost">
+            <h4>Cost</h4>
+            <p>
+              The result can be out of date when the callback commits. Each
+              opted-in query gets its own mutation wrapper instead of sharing an
+              action batch.
+            </p>
+          </div>
+        </div>
+
+        <h3>Budget reserved for bookkeeping</h3>
+        <p class="muted small">
+          Values from <code>src/component/limits.ts</code>. Each nested call
+          gets the transaction's remaining budget minus this reserve, floored at
+          zero.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Reserved</th>
+                <th>Covers</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>bytesRead</code></td>
+                <td>3 MiB</td>
+                <td rowspan="2">
+                  Reading and deleting the work and its payload, including one
+                  large document
+                </td>
+              </tr>
+              <tr>
+                <td><code>bytesWritten</code></td>
+                <td>2 MiB</td>
+              </tr>
+              <tr>
+                <td>
+                  <code>documentsRead</code> / <code>databaseQueries</code>
+                </td>
+                <td>32 / 32</td>
+                <td rowspan="2">Work, payload, and the completion record</td>
+              </tr>
+              <tr>
+                <td><code>documentsWritten</code></td>
+                <td>16</td>
+              </tr>
+              <tr>
+                <td><code>functionsScheduled</code></td>
+                <td>4</td>
+                <td rowspan="2">
+                  Waking the main loop or scheduling a failure completion
+                </td>
+              </tr>
+              <tr>
+                <td><code>scheduledFunctionArgsBytes</code></td>
+                <td>1 MiB</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Unchanged behavior</h3>
+        <ul class="muted">
+          <li>
+            Ordinary work errors take the existing failure-completion path.
+          </li>
+          <li>
+            Failure and cancellation callbacks keep their usual, separate
+            transaction.
+          </li>
+          <li>Batch items are independent transactions.</li>
+          <li>
+            Actions can't opt in. Their side effects can't roll back, so there
+            would be nothing to make atomic.
+          </li>
+          <li>
+            Requires Convex 1.42+ for nested transaction limits and stale
+            snapshots. The package's existing <code>^1.43</code> peer
+            requirement covers this.
+          </li>
+        </ul>
+      </section>
+
+      <!-- When to use -->
+      <section id="when">
+        <div class="eyebrow">When to use</div>
+        <h2>A short decision guide</h2>
+        <ol class="decide">
+          <li>
+            <strong>Is the work an action?</strong> Use the default.
+            Transactional completion only applies to mutations and queries.
+          </li>
+          <li>
+            <strong
+              >Would a successful job with a missing follow-up be a bug?</strong
+            >
+            Think balances, inventory counts, state machines, or "exactly one of
+            these rows exists". Turn the option on.
+          </li>
+          <li>
+            <strong>Is the follow-up best-effort or idempotent?</strong> Think
+            logging, metrics, or a cache refresh. The default's smaller
+            transactions are cheaper under contention and fail fast.
+          </li>
+          <li>
+            <strong
+              >Do the work and callback touch hot, contended documents?</strong
+            >
+            Measure first. One larger transaction retries more often than three
+            small ones.
+          </li>
+          <li>
+            <strong>Is the work near the transaction limits on its own?</strong>
+            Stay on the default, or split the work. The callback and the reserve
+            need room too.
+          </li>
+          <li>
+            <strong
+              >Can the caller tolerate a delay of a few minutes before seeing
+              <code>"failed"</code> when the callback breaks?</strong
+            >
+            That's the recovery latency you accept in exchange for never seeing
+            a half-applied success.
+          </li>
+        </ol>
+      </section>
+
+      <!-- Landscape -->
+      <section id="landscape">
+        <div class="eyebrow">Competitive landscape</div>
+        <h2>Who else commits completion with the work?</h2>
+        <p class="muted" style="max-width: 760px">
+          Three guarantees are easy to blur together. They are: enqueueing a job
+          atomically with the caller's writes, recording a job as completed
+          atomically with the job's own writes, and running a follow-up
+          atomically with both. Systems that keep job state in your application
+          database can offer the last two. Systems that keep it elsewhere
+          generally can't, and they ask for idempotent steps instead.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>System</th>
+                <th>Enqueue with caller's writes</th>
+                <th>Completion with job's writes</th>
+                <th>Follow-up in the same commit</th>
+                <th>How you get it</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="us">
+                <td>
+                  <strong>Convex Workpool</strong
+                  ><span class="sub"
+                    >with <code>completeTransactionally</code></span
+                  >
+                </td>
+                <td class="y">Yes</td>
+                <td class="y">Yes</td>
+                <td class="y">
+                  Yes<span class="sub"
+                    >via a separate, typed <code>onComplete</code></span
+                  >
+                </td>
+                <td>
+                  One enqueue option. The platform manages the transaction and
+                  the limits.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>Convex Workpool</strong
+                  ><span class="sub">default</span>
+                </td>
+                <td class="y">Yes</td>
+                <td class="n">
+                  No<span class="sub">separate <code>complete</code></span>
+                </td>
+                <td class="n">No</td>
+                <td>
+                  Default. Smaller transactions; failures are reported quickly.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>River</strong><span class="sub">Go · Postgres</span>
+                </td>
+                <td class="y">Yes</td>
+                <td class="y">
+                  Yes<span class="sub"><code>JobCompleteTx</code></span>
+                </td>
+                <td class="p">
+                  Manual<span class="sub">anything you write in that tx</span>
+                </td>
+                <td>
+                  The worker opens a transaction, does its writes, calls
+                  <code>JobCompleteTx</code>, and commits.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>pg-boss</strong
+                  ><span class="sub">Node · Postgres</span>
+                </td>
+                <td class="y">
+                  Yes<span class="sub"><code>db</code> adapter</span>
+                </td>
+                <td class="p">
+                  Opt-in<span class="sub"
+                    ><code>complete()</code> accepts <code>db</code></span
+                  >
+                </td>
+                <td class="p">Manual</td>
+                <td>
+                  Pass an ORM transaction adapter to <code>send</code> and
+                  <code>complete</code>. Recent versions only.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>Oban</strong
+                  ><span class="sub">Elixir · Postgres</span>
+                </td>
+                <td class="y">
+                  Yes<span class="sub"><code>Ecto.Multi</code></span>
+                </td>
+                <td class="p">Not covered</td>
+                <td class="p">Not covered</td>
+                <td>
+                  Pipe <code>Oban.insert/3</code> into an
+                  <code>Ecto.Multi</code>. The docs we checked don't cover
+                  transactional completion.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>DBOS</strong
+                  ><span class="sub">Python · TS · Go · Java</span>
+                </td>
+                <td class="p">—</td>
+                <td class="y">Yes<span class="sub">transaction steps</span></td>
+                <td class="n">
+                  No<span class="sub">next step is separate</span>
+                </td>
+                <td>
+                  A transaction step writes its checkpoint in the same Postgres
+                  transaction as its database work.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Temporal</strong></td>
+                <td class="n">No</td>
+                <td class="n">
+                  No<span class="sub">at-least-once activities</span>
+                </td>
+                <td class="n">No</td>
+                <td>
+                  Make activities idempotent, for example keyed by workflow run
+                  ID and activity ID.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Inngest</strong></td>
+                <td class="n">No</td>
+                <td class="n">
+                  No<span class="sub">memoized after success</span>
+                </td>
+                <td class="n">No</td>
+                <td>
+                  Keep step bodies idempotent. A side effect can land before the
+                  step result is saved.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Cloudflare Workflows</strong></td>
+                <td class="n">No</td>
+                <td class="n">No<span class="sub">steps retried</span></td>
+                <td class="n">No</td>
+                <td>
+                  Steps "should ideally be idempotent". Check before repeating a
+                  side effect.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>BullMQ / Sidekiq</strong
+                  ><span class="sub">Redis</span>
+                </td>
+                <td class="n">No<span class="sub">separate store</span></td>
+                <td class="n">No</td>
+                <td class="n">No</td>
+                <td>
+                  Use an outbox table, or enqueue after commit. A job can even
+                  run before the enqueuing transaction commits.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="small muted">
+          "Manual" means the system exposes a transactional primitive, and the
+          application has to open the transaction and put the follow-up writes
+          inside it. "Not covered" means the documentation we checked doesn't
+          address it. "—" means we didn't assess it.
+        </p>
+
+        <h3>How Workpool's version differs</h3>
+        <div class="grid g3">
+          <div class="card">
+            <h3>vs. Postgres-backed queues</h3>
+            <p class="muted small">
+              River and pg-boss share the guarantee because job rows live in
+              your database. You wire up the transaction in every worker, and
+              the follow-up is whatever code you put inside it. Workpool makes
+              this declarative per enqueue: the follow-up stays a separate
+              callback with typed <code>context</code>, so one work function can
+              serve several call sites with different follow-ups.
+            </p>
+          </div>
+          <div class="card">
+            <h3>vs. durable-execution engines</h3>
+            <p class="muted small">
+              Temporal, Inngest, and Cloudflare Workflows record step results in
+              their own store, outside your database. They document
+              at-least-once step execution and ask for idempotency keys.
+              Workpool can offer atomic completion because Convex keeps job
+              state and application data in one transactional database.
+            </p>
+          </div>
+          <div class="card">
+            <h3>vs. DBOS</h3>
+            <p class="muted small">
+              DBOS is the closest in spirit: a transaction step checkpoints its
+              output in the same transaction as its writes. That makes each step
+              exactly-once, but the next step still commits separately.
+              Workpool's option also folds the follow-up into the commit.
+            </p>
+          </div>
+        </div>
+
+        <h3>Where competitors are ahead</h3>
+        <ul class="muted">
+          <li>
+            <strong>Failure latency.</strong> When a transactional callback
+            fails, Workpool waits for periodic recovery, which takes minutes. A
+            worker that manages its own transaction, such as River's
+            <code>JobCompleteTx</code>, can handle the error inline and decide
+            right away.
+          </li>
+          <li>
+            <strong>Transaction size.</strong> Postgres transactions have no
+            fixed per-transaction read or write budget by default. Convex
+            mutations do, and the work and callback share it.
+          </li>
+          <li>
+            <strong>Actions.</strong> Durable-execution engines are built around
+            external side effects. Workpool's option deliberately excludes
+            actions, so outside-world steps still need idempotency, just as they
+            would elsewhere.
+          </li>
+        </ul>
+      </section>
+
+      <!-- Sources -->
+      <section id="sources">
+        <div class="eyebrow">Sources</div>
+        <h2>References</h2>
+        <p class="muted small">
+          Competitor behavior is summarized from public documentation, checked
+          in December 2026. Versions change; check the linked docs before
+          quoting a specific claim.
+        </p>
+        <ol class="sources">
+          <li>
+            Workpool: <code>README.md</code> ("Transactional success for
+            mutations and queries"), <code>src/component/worker.ts</code>,
+            <code>src/component/complete.ts</code>,
+            <code>src/component/limits.ts</code>,
+            <code>src/component/recovery.ts</code>,
+            <code>src/component/loop.ts</code>.
+          </li>
+          <li>
+            River:
+            <a href="https://pkg.go.dev/github.com/riverqueue/river"
+              >package docs</a
+            >,
+            <a
+              href="https://github.com/riverqueue/river/blob/master/example_complete_job_within_tx_test.go"
+              >complete-job-within-tx example</a
+            >.
+          </li>
+          <li>
+            pg-boss:
+            <a href="https://timgit.github.io/pg-boss/api/adapters">adapters</a
+            >, <a href="https://timgit.github.io/pg-boss/api/jobs">jobs API</a>.
+          </li>
+          <li>
+            Oban:
+            <a href="https://oban.hexdocs.pm/Oban.html">Oban module docs</a>.
+          </li>
+          <li>
+            DBOS:
+            <a
+              href="https://docs.dbos.dev/python/tutorials/transaction-tutorial"
+              >transaction tutorial</a
+            >,
+            <a
+              href="https://www.dbos.dev/blog/co-locating-workflow-state-with-your-data"
+              >"Postgres Transactions are a Distributed Systems Superpower"</a
+            >.
+          </li>
+          <li>
+            Temporal:
+            <a href="https://docs.temporal.io/activity-definition"
+              >Activity Definition</a
+            >,
+            <a href="https://temporal.io/blog/idempotency-and-durable-execution"
+              >idempotency and durable execution</a
+            >.
+          </li>
+          <li>
+            Inngest:
+            <a
+              href="https://www.inngest.com/docs/learn/how-functions-are-executed"
+              >How functions are executed</a
+            >,
+            <a
+              href="https://www.inngest.com/docs/features/inngest-functions/error-retries/retries"
+              >Retries</a
+            >.
+          </li>
+          <li>
+            Cloudflare Workflows:
+            <a
+              href="https://developers.cloudflare.com/workflows/build/rules-of-workflows"
+              >Rules of Workflows</a
+            >.
+          </li>
+          <li>
+            Redis-backed queues and transactions:
+            <a
+              href="https://dev.to/vishaldeepak/gotcha-starting-jobs-inside-transaction-2joj"
+              >"Gotcha: starting jobs inside a transaction"</a
+            >.
+          </li>
+        </ol>
+      </section>
+    </main>
+
+    <footer>
+      Explainer for <code>completeTransactionally</code> in
+      <code>@convex-dev/workpool</code>. A single self-contained file with no
+      external assets.
+    </footer>
+
+    <script>
+      (function () {
+        const form = document.getElementById("explorer-form");
+        const $ = (id) => document.getElementById(id);
+        const pill = (cls, text) => `<span class="pill ${cls}">${text}</span>`;
+
+        function compute({ mode, fn, work, cb }) {
+          const tx = mode === "tx";
+          const q = fn === "query";
+          const workWrites = q
+            ? pill("info", "n/a: queries don't write")
+            : null;
+          // Default queries run in a shared action batch, then `complete`
+          // runs the callback inline when it can.
+          const defaultQueryCount =
+            "A shared batch action, then <code>complete</code> with the callback inline";
+
+          if (work === "throw") {
+            return {
+              title: "Work throws",
+              sub: "Transactional mode doesn't change the failure path.",
+              work:
+                workWrites ?? pill("bad", "Rolled back (nested transaction)"),
+              cb: pill("info", "Success callback not called"),
+              status: pill("bad", "failed"),
+              kind: `<code>"failed"</code>, outside the work's transaction`,
+              count:
+                q && !tx
+                  ? defaultQueryCount
+                  : "3: wrapper, <code>complete</code>, callback",
+              slot: "Freed when <code>complete</code> commits",
+              verdict: [
+                "ok",
+                "Consistent. The failure completion is tracked, so if it's lost, recovery reruns it once and then dead-letters it.",
+              ],
+            };
+          }
+          if (!tx && cb === "ok") {
+            return {
+              title: "Default · success",
+              sub: q
+                ? "The query runs in an action batch; completion commits afterward."
+                : "Three transactions commit one after another.",
+              work: workWrites ?? pill("ok", "Committed"),
+              cb: pill("ok", "Committed (later, separately)"),
+              status: pill("ok", "finished"),
+              kind: `<code>"success"</code>, outside the work's transaction`,
+              count: q
+                ? defaultQueryCount
+                : "3: wrapper, <code>complete</code>, callback",
+              slot: "Freed when <code>complete</code> commits",
+              verdict: [
+                "ok",
+                "Consistent once all three commit. Between commits, readers can see the work done before the callback has run.",
+              ],
+            };
+          }
+          if (!tx && cb === "throw") {
+            return {
+              title: "Default · callback throws",
+              sub: "The callback's transaction fails after the others committed.",
+              work: workWrites ?? pill("ok", "Committed (stays)"),
+              cb: pill("bad", "Rolled back"),
+              status: pill("ok", "finished") + " " + pill("warn", "misleading"),
+              kind: q
+                ? `<code>"success"</code>, inline, then once more as its own function; both fail`
+                : `<code>"success"</code>, once, and it failed`,
+              count: q
+                ? defaultQueryCount + ", then a scheduled retry of the callback"
+                : "3: wrapper, <code>complete</code>, callback (failed)",
+              slot: "Freed when <code>complete</code> commits",
+              verdict: [
+                "bad",
+                q
+                  ? "Split outcome: the job reports success, but the callback's writes never landed."
+                  : "Split outcome: the work's writes are permanent and the follow-up is missing. Something has to detect and repair this.",
+              ],
+            };
+          }
+          if (tx && cb === "ok") {
+            return {
+              title: "Transactional · success",
+              sub: q
+                ? "Query reads come from an independent snapshot; the callback and bookkeeping commit together."
+                : "Work, callback, and bookkeeping commit as one transaction.",
+              work: workWrites ?? pill("ok", "Committed"),
+              cb: pill("ok", "Committed (same transaction)"),
+              status: pill("ok", "finished"),
+              kind: q
+                ? `<code>"success"</code>; the result may be stale`
+                : `<code>"success"</code>; it can read the work's writes`,
+              count: "1: the wrapper",
+              slot: "Freed with the same commit",
+              verdict: [
+                "ok",
+                q
+                  ? "Atomic callback and status. Re-read anything inside the callback that must still be current."
+                  : "Atomic: no reader ever sees the work without its follow-up.",
+              ],
+            };
+          }
+          return {
+            title: "Transactional · callback throws",
+            sub: "The wrapper fails and every nested write rolls back.",
+            work: workWrites ?? pill("bad", "Rolled back"),
+            cb: pill("bad", "Rolled back"),
+            status:
+              pill("warn", "running") +
+              " → " +
+              pill("bad", "failed") +
+              ` <span class="small muted">after recovery</span>`,
+            kind: `<code>"failed"</code>, in its own transaction, after recovery`,
+            count:
+              "1 failed wrapper; recovery then completes the job and schedules the callback",
+            slot: "Held until recovery: the job must be ≥ 5 min old, scanned every minute",
+            verdict: [
+              "warn",
+              "Consistent but slower: nothing half-applied, and the final state is honest. The cost is a few minutes of held capacity before the failure is reported.",
+            ],
+          };
+        }
+
+        function render() {
+          const data = Object.fromEntries(new FormData(form));
+          $("cb-fieldset").classList.toggle("disabled", data.work === "throw");
+          const o = compute(data);
+          $("o-title").textContent = o.title;
+          $("o-sub").textContent = o.sub;
+          $("o-work").innerHTML = o.work;
+          $("o-cb").innerHTML = o.cb;
+          $("o-status").innerHTML = o.status;
+          $("o-kind").innerHTML = o.kind;
+          $("o-count").innerHTML = o.count;
+          $("o-slot").innerHTML = o.slot;
+          const v = $("o-verdict");
+          v.className = "verdict " + o.verdict[0];
+          v.textContent = o.verdict[1];
+        }
+        form.addEventListener("change", render);
+        render();
+
+        const tabs = document.querySelectorAll('[role="tab"]');
+        tabs.forEach((tab) =>
+          tab.addEventListener("click", () => {
+            tabs.forEach((t) => {
+              const on = t === tab;
+              t.setAttribute("aria-selected", String(on));
+              document.getElementById(t.getAttribute("aria-controls")).hidden =
+                !on;
+            });
+          }),
+        );
+      })();
+    </script>
+  </body>
+</html>
