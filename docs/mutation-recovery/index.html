@@ -1,0 +1,1277 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="description"
+      content="An evidence-led guide to Workpool's proposed stuck mutation recovery: mechanism, developer experience, trade-offs, and alternatives."
+    />
+    <title>Keep the queue moving · Workpool recovery</title>
+    <style>
+      :root {
+        --paper: #f4f3eb;
+        --ink: #182c27;
+        --muted: #4e625b;
+        --line: #c7cfc2;
+        --green: #215c40;
+        --lime: #daed8d;
+        --orange: #a44325;
+        --white: #fffef8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+        scroll-padding-top: 30px;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          17px/1.65 system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+      }
+      a {
+        color: var(--green);
+        text-underline-offset: 4px;
+      }
+      a:hover {
+        color: var(--orange);
+      }
+      a:focus-visible,
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 3px solid var(--orange);
+        outline-offset: 5px;
+      }
+      .wrap {
+        max-width: 1160px;
+        margin: auto;
+        padding: 0 32px;
+      }
+      header {
+        padding: 26px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+      }
+      .brand {
+        font-weight: 800;
+        letter-spacing: -0.6px;
+        font-size: 21px;
+      }
+      .brand span {
+        display: inline-block;
+        width: 16px;
+        height: 16px;
+        margin-right: 10px;
+        background: var(--green);
+        border-radius: 3px;
+        box-shadow: 5px 5px 0 var(--lime);
+      }
+      nav {
+        display: flex;
+        gap: 24px;
+        font-size: 13px;
+        font-weight: 650;
+      }
+      nav a {
+        text-decoration: none;
+      }
+      .eyebrow {
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        font-size: 11px;
+        font-weight: 750;
+        color: var(--green);
+      }
+      .hero {
+        padding: 76px 0 64px;
+        display: grid;
+        grid-template-columns: 1.25fr 1fr;
+        gap: 60px;
+        align-items: center;
+      }
+      h1 {
+        font-size: clamp(48px, 6.8vw, 82px);
+        line-height: 1.02;
+        letter-spacing: -4px;
+        font-weight: 620;
+        margin: 18px 0 26px;
+      }
+      h1 em {
+        font-family: Georgia, serif;
+        font-weight: 400;
+        color: var(--green);
+      }
+      .lede {
+        font-size: 20px;
+        max-width: 570px;
+        color: var(--muted);
+      }
+      .pill {
+        display: inline-block;
+        border: 1px solid var(--line);
+        border-radius: 30px;
+        padding: 5px 12px;
+        font-size: 11px;
+        letter-spacing: 0.6px;
+        font-weight: 700;
+      }
+      .hero-links {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        margin-top: 30px;
+        flex-wrap: wrap;
+      }
+      .button {
+        background: var(--green);
+        color: white;
+        padding: 12px 20px;
+        text-decoration: none;
+        border-radius: 5px;
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .button:hover {
+        background: var(--ink);
+        color: white;
+      }
+      .diagram {
+        background: var(--ink);
+        color: var(--white);
+        padding: 28px;
+        border-radius: 12px;
+        box-shadow: 12px 12px 0 #dce1d1;
+      }
+      .diagram .eyebrow {
+        color: var(--lime);
+      }
+      .loop-label {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 13px;
+        margin: 24px 0 20px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--lime);
+      }
+      .queue-row {
+        display: flex;
+        gap: 8px;
+        margin: 14px 0;
+      }
+      .job {
+        flex: 1;
+        padding: 14px 4px;
+        text-align: center;
+        border: 1px solid #7f988c;
+        border-radius: 5px;
+        font-size: 12px;
+        color: #e7eee8;
+      }
+      .job.stuck {
+        border: 1px solid #f4ab83;
+        background: #593c30;
+        color: #ffd6bf;
+      }
+      .job.ready {
+        background: var(--lime);
+        color: var(--ink);
+        border-color: var(--lime);
+      }
+      .arrow {
+        font-size: 12px;
+        margin: 20px 0;
+        color: #c4d4c9;
+      }
+      .diagram p {
+        font-size: 13px;
+        color: #c4d4c9;
+        margin-bottom: 0;
+      }
+      .fact-strip {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        padding: 26px 0;
+        gap: 32px;
+      }
+      .fact-strip strong {
+        font-size: 22px;
+        display: block;
+      }
+      .fact-strip span {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      section {
+        padding: 66px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      h2 {
+        font-size: clamp(30px, 4vw, 43px);
+        font-weight: 600;
+        line-height: 1.15;
+        letter-spacing: -1.5px;
+        margin: 12px 0 22px;
+      }
+      h3 {
+        font-size: 19px;
+        line-height: 1.35;
+        margin: 0 0 12px;
+      }
+      .intro {
+        max-width: 740px;
+        color: var(--muted);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 22px;
+        margin-top: 30px;
+      }
+      .card {
+        padding: 26px;
+        background: var(--white);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+      }
+      .card p {
+        font-size: 15px;
+        color: var(--muted);
+        margin: 0;
+      }
+      .card .number {
+        display: block;
+        font-size: 12px;
+        color: var(--green);
+        margin-bottom: 24px;
+        font-weight: 700;
+      }
+      .two {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 36px;
+        margin-top: 30px;
+      }
+      .lab {
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        overflow: hidden;
+        background: var(--white);
+        margin-top: 30px;
+      }
+      .lab-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+      .controls {
+        padding: 30px;
+      }
+      .control {
+        margin-bottom: 23px;
+      }
+      .control:last-child {
+        margin-bottom: 0;
+      }
+      label {
+        display: block;
+        font-size: 14px;
+        font-weight: 650;
+        margin-bottom: 7px;
+      }
+      label output {
+        float: right;
+        font-variant-numeric: tabular-nums;
+      }
+      input[type="range"] {
+        width: 100%;
+        accent-color: var(--green);
+        min-height: 28px;
+      }
+      select {
+        width: 100%;
+        font: inherit;
+        font-size: 15px;
+        color: var(--ink);
+        background: var(--paper);
+        padding: 10px;
+        border: 1px solid #8b9d90;
+        border-radius: 4px;
+      }
+      .result {
+        background: #e9eddf;
+        padding: 30px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+      }
+      .result h3 {
+        font-size: 29px;
+        letter-spacing: -1px;
+        margin: 13px 0;
+      }
+      .result p {
+        font-size: 15px;
+      }
+      .equation {
+        font:
+          16px/1.8 ui-monospace,
+          SFMono-Regular,
+          Consolas,
+          monospace;
+        padding: 13px;
+        background: #ffffff8c;
+        border-radius: 5px;
+      }
+      .caption {
+        font-size: 12px;
+        color: var(--muted);
+        padding: 16px 26px;
+        border-top: 1px solid var(--line);
+        margin: 0;
+      }
+      .note {
+        padding: 20px 24px;
+        border-left: 3px solid var(--green);
+        background: #e9eddf;
+        font-size: 15px;
+        margin-top: 25px;
+      }
+      .code {
+        background: var(--ink);
+        color: #e9f1e8;
+        padding: 25px;
+        border-radius: 7px;
+        overflow: auto;
+        font:
+          13px/1.8 ui-monospace,
+          SFMono-Regular,
+          Consolas,
+          monospace;
+        margin: 0;
+      }
+      .code .comment {
+        color: #b9cca7;
+      }
+      .list {
+        padding-left: 20px;
+        font-size: 15px;
+        color: var(--muted);
+      }
+      .list li {
+        margin-bottom: 14px;
+      }
+      .table-wrap {
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        margin-top: 28px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        min-width: 750px;
+        background: var(--white);
+        font-size: 14px;
+      }
+      caption {
+        text-align: left;
+        padding: 18px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      th,
+      td {
+        text-align: left;
+        vertical-align: top;
+        padding: 20px;
+        border-top: 1px solid var(--line);
+      }
+      th {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        background: #e8ecdf;
+      }
+      td:first-child {
+        width: 20%;
+        font-weight: 700;
+      }
+      td {
+        width: 26.66%;
+      }
+      td small {
+        display: block;
+        font-weight: 400;
+        color: var(--muted);
+        margin-top: 8px;
+      }
+      .verdict {
+        background: var(--ink);
+        color: var(--white);
+        border-radius: 10px;
+        padding: 34px;
+        margin-top: 28px;
+      }
+      .verdict .eyebrow {
+        color: var(--lime);
+      }
+      .verdict p {
+        color: #d4e0d5;
+        max-width: 870px;
+      }
+      .verdict strong {
+        color: var(--lime);
+      }
+      .rating {
+        font-size: 13px;
+        color: var(--green);
+        font-weight: 700;
+        margin-bottom: 14px;
+      }
+      .sources {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px 32px;
+        font-size: 14px;
+      }
+      .sources p {
+        margin: 0;
+      }
+      .fine {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      footer {
+        padding: 32px 0 48px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .skip {
+        position: absolute;
+        left: 12px;
+        top: -70px;
+        background: white;
+        padding: 10px;
+        z-index: 10;
+      }
+      .skip:focus {
+        top: 12px;
+      }
+      button {
+        cursor: pointer;
+        font: inherit;
+        font-size: 13px;
+        padding: 8px 13px;
+        border: 1px solid var(--green);
+        background: transparent;
+        border-radius: 4px;
+        color: var(--green);
+      }
+      button:hover {
+        background: #e9eddf;
+      }
+      .section-top {
+        display: flex;
+        justify-content: space-between;
+        gap: 20px;
+        align-items: center;
+      }
+      @media (max-width: 800px) {
+        .hero {
+          grid-template-columns: 1fr;
+          gap: 35px;
+          padding: 48px 0;
+        }
+        .hero h1 {
+          max-width: 600px;
+        }
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .two {
+          grid-template-columns: 1fr;
+        }
+        .wrap {
+          padding: 0 22px;
+        }
+        .lab-grid {
+          grid-template-columns: 1fr;
+        }
+        .nav {
+          align-items: flex-start;
+        }
+        nav {
+          gap: 12px;
+          flex-wrap: wrap;
+          justify-content: flex-end;
+          max-width: 230px;
+        }
+        .fact-strip {
+          gap: 16px;
+        }
+        .fact-strip strong {
+          font-size: 18px;
+        }
+        .sources {
+          grid-template-columns: 1fr;
+        }
+        section {
+          padding: 46px 0;
+        }
+      }
+      @media (max-width: 430px) {
+        h1 {
+          letter-spacing: -2px;
+        }
+        .brand {
+          font-size: 17px;
+        }
+        nav {
+          font-size: 11px;
+          max-width: 170px;
+        }
+        .fact-strip {
+          grid-template-columns: 1fr;
+          gap: 18px;
+        }
+        .diagram {
+          padding: 22px;
+        }
+        .section-top {
+          align-items: flex-start;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+      }
+      @media print {
+        header nav,
+        .hero-links,
+        button {
+          display: none;
+        }
+        body {
+          background: white;
+          font-size: 12px;
+        }
+        .wrap {
+          max-width: none;
+        }
+        .hero {
+          padding: 25px 0;
+        }
+        h1 {
+          font-size: 48px;
+        }
+        section {
+          padding: 25px 0;
+        }
+        .card,
+        .lab,
+        .verdict {
+          break-inside: avoid;
+        }
+        .table-wrap {
+          overflow: visible;
+        }
+        table {
+          min-width: 0;
+        }
+        .diagram,
+        .verdict,
+        .code {
+          print-color-adjust: exact;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <a href="#main" class="skip">Skip to content</a>
+    <header>
+      <div class="wrap nav">
+        <div class="brand">
+          <span aria-hidden="true"></span>workpool / notes
+        </div>
+        <nav aria-label="On this page">
+          <a href="#mechanism">How it works</a
+          ><a href="#ergonomics">Developer experience</a
+          ><a href="#compare">Alternatives</a><a href="#usefulness">Verdict</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main" class="wrap">
+      <div class="hero">
+        <div>
+          <span class="pill">PROPOSAL · MUTATION RECOVERY</span>
+          <h1>Keep the<br />queue <em>moving.</em></h1>
+          <p class="lede">
+            A healthy loop can still have a stuck queue. Recover mutations that
+            stay pending in the scheduler, so one stranded job doesn’t hold a
+            pool slot forever.
+          </p>
+          <div class="hero-links">
+            <a class="button" href="#explore">Explore the recovery rule ↗</a
+            ><a href="https://github.com/convex/workpool/pull/240"
+              >Read implementation PR #240</a
+            >
+          </div>
+        </div>
+        <div
+          class="diagram"
+          aria-label="Illustration: the loop stays healthy while a stuck mutation occupies the only slot. Recovery cancels its old schedule and requeues it, letting waiting work take a turn."
+        >
+          <div class="eyebrow">One slot. Three waiting jobs.</div>
+          <div class="loop-label">
+            <span class="dot" aria-hidden="true"></span>Main loop: healthy
+          </div>
+          <div class="queue-row">
+            <div class="job stuck">A · stuck pending</div>
+          </div>
+          <div class="queue-row">
+            <div class="job">B · waiting</div>
+            <div class="job">C · waiting</div>
+            <div class="job">D · waiting</div>
+          </div>
+          <div class="arrow">RECOVER A → RELEASE SLOT → REQUEUE A</div>
+          <div class="queue-row">
+            <div class="job ready">B · starts</div>
+            <div class="job">C</div>
+            <div class="job">D</div>
+            <div class="job">A · retry</div>
+          </div>
+          <p>
+            Illustrative ordering. Requeueing allows waiting work to advance; it
+            does not guarantee the recovered mutation will succeed.
+          </p>
+        </div>
+      </div>
+      <div class="fact-strip">
+        <div>
+          <strong>Mutations only</strong
+          ><span>Pending actions and queries stay untouched.</span>
+        </div>
+        <div>
+          <strong>10 min + observed lag</strong
+          ><span>Eligibility threshold, not a recovery deadline.</span>
+        </div>
+        <div>
+          <strong>No new enqueue options</strong
+          ><span>Automatic behavior in this prototype.</span>
+        </div>
+      </div>
+      <section id="mechanism">
+        <div class="eyebrow">01 / The missing layer</div>
+        <h2>Keep the worker alive.<br />Then recover the work.</h2>
+        <p class="intro">
+          BatchWorker’s watchdog replaces a stuck loop runner. This proposal
+          covers a different scheduled function: the individual mutation wrapper
+          that the loop launched. The loop may keep polling while that wrapper
+          stays pending and consumes capacity.
+        </p>
+        <div class="grid">
+          <article class="card">
+            <span class="number">01 — DETECT</span>
+            <h3>A pending mutation outlives the threshold</h3>
+            <p>
+              The periodic scan considers old running work. Recovery checks that
+              the work still exists, its attempt matches, and no completion is
+              already queued. It then compares pending age with ten minutes plus
+              the recovery call’s own scheduling delay.
+            </p>
+          </article>
+          <article class="card">
+            <span class="number">02 — REPLACE</span>
+            <h3>Cancel the old scheduler entry</h3>
+            <p>
+              In one mutation, recovery cancels the old entry, advances the
+              attempt number, and writes a retry signal. Older recovery calls
+              and completions become stale. Recovery itself does not invoke the
+              user’s completion callback.
+            </p>
+          </article>
+          <article class="card">
+            <span class="number">03 — REQUEUE</span>
+            <h3>Give the slot back</h3>
+            <p>
+              The loop consumes the signal, checks cancellation, removes the old
+              running entry, and queues an immediate retry. The new start uses
+              its transaction’s commit timestamp, placing it after earlier
+              committed queue entries.
+            </p>
+          </article>
+        </div>
+        <p class="note">
+          <strong>Why mutation-only matters.</strong> Mutation effects and
+          scheduler completion commit atomically. Pending is not proof the
+          function was never attempted; it indicates no completed commit is
+          visible. Actions can have external effects, and queries in this
+          implementation share action batches. The proposed timeout path
+          deliberately excludes both.
+          <a href="https://docs.convex.dev/scheduling/scheduled-functions"
+            >Convex scheduling semantics ↗</a
+          >
+        </p>
+        <p class="fine">
+          Implementation:
+          <a
+            href="https://github.com/convex/workpool/blob/14a510a/src/component/recovery.ts"
+            >recovery handler</a
+          >
+          ·
+          <a
+            href="https://github.com/convex/workpool/blob/14a510a/src/component/loop.ts"
+            >loop and commit-ordered retries</a
+          >. This describes PR #240, not a claim about a released version.
+        </p>
+      </section>
+      <section id="explore">
+        <div class="section-top">
+          <div>
+            <div class="eyebrow">02 / Try the rule</div>
+            <h2>Is this job eligible?</h2>
+          </div>
+          <button id="reset" type="button">Reset example</button>
+        </div>
+        <p class="intro">
+          Explore a single recovery check. All examples assume the work exists,
+          its attempt is current, no completion is queued, and the scheduler
+          entry is still pending.
+        </p>
+        <div class="lab">
+          <div class="lab-grid">
+            <div class="controls">
+              <div class="control">
+                <label for="kind">Work type</label
+                ><select id="kind">
+                  <option value="mutation">Mutation</option>
+                  <option value="query">Query</option>
+                  <option value="action">Action</option>
+                </select>
+              </div>
+              <div class="control">
+                <label for="age"
+                  >Time pending
+                  <output id="age-value" for="age">11 min</output></label
+                ><input
+                  id="age"
+                  type="range"
+                  min="0"
+                  max="40"
+                  step="1"
+                  value="11"
+                />
+              </div>
+              <div class="control">
+                <label for="lag"
+                  >Recovery scheduling delay
+                  <output id="lag-value" for="lag">0 min</output></label
+                ><input
+                  id="lag"
+                  type="range"
+                  min="0"
+                  max="20"
+                  step="1"
+                  value="0"
+                />
+              </div>
+              <div class="control">
+                <label for="capacity"
+                  >Pool slots
+                  <output id="capacity-value" for="capacity">1</output></label
+                ><input id="capacity" type="range" min="1" max="16" value="1" />
+              </div>
+            </div>
+            <div class="result" aria-live="polite" aria-atomic="true">
+              <div class="eyebrow">Recovery decision</div>
+              <h3 id="decision">Eligible to recover</h3>
+              <div class="equation" id="equation">11 min ≥ 10 min + 0 min</div>
+              <p id="explanation">
+                Cancel the old schedule and queue a retry signal. The loop can
+                release the occupied slot when it processes that signal.
+              </p>
+              <p id="impact">
+                <strong>100% of pool slots held</strong> by this one stuck job.
+              </p>
+            </div>
+          </div>
+          <p class="caption">
+            Illustrative model, not live telemetry. Slot fraction is a capacity
+            measure, not a throughput prediction. Recovery scans run roughly
+            every minute; scheduler and loop delays can extend the actual time
+            to restart. Changing pool size does not change the threshold.
+          </p>
+        </div>
+        <noscript
+          ><p class="note">
+            JavaScript is disabled. The default example is a mutation pending 11
+            minutes with no recovery delay: it is eligible because 11 ≥ 10 + 0.
+            The rest of this guide works without JavaScript.
+          </p></noscript
+        >
+      </section>
+      <section id="ergonomics">
+        <div class="eyebrow">03 / Developer experience</div>
+        <h2>The enqueue call stays familiar.</h2>
+        <p class="intro">
+          Once this implementation is installed, mutation recovery is automatic.
+          There is no heartbeat to send, recovery toggle, or per-mutation retry
+          budget to tune.
+        </p>
+        <div class="two">
+          <div>
+            <pre
+              class="code"
+            ><code><span class="comment">// Inside a function, with a registered component.</span>
+import { Workpool } from "@convex-dev/workpool";
+import { components, internal } from "./_generated/api";
+
+const pool = new Workpool(components.workpool, {
+  maxParallelism: 1,
+});
+
+<span class="comment">// ctx and recordId come from your handler.</span>
+await pool.enqueueMutation(
+  ctx,
+  internal.records.rebuild,
+  { recordId },
+);</code></pre>
+            <p class="fine">
+              Illustrative handler fragment; it assumes your component and
+              mutation are registered.
+              <a
+                href="https://github.com/convex/workpool/blob/14a510a/src/client/index.ts"
+                >Client API source ↗</a
+              >
+            </p>
+          </div>
+          <div>
+            <h3>What operators will notice</h3>
+            <ul class="list">
+              <li>
+                <strong>Same work ID, new scheduled attempt.</strong> The
+                attempt counter increases to reject stale messages. Status can
+                move back to pending before running again.
+              </li>
+              <li>
+                <strong>Cancellation wins.</strong> The loop checks queued
+                cancellations and the work’s canceled flag before requeueing.
+              </li>
+              <li>
+                <strong>Ordinary mutation errors remain terminal.</strong> This
+                path replaces a stuck pending schedule; it does not turn
+                application failures into automatic retries.
+              </li>
+              <li>
+                <strong>Recovery is visible.</strong> The prototype logs pending
+                duration and observed lag; the loop counts recovered mutations
+                under <code>conflicted</code> and logs
+                <code>retrying conflicted</code>. That label is not proof of an
+                OCC conflict.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+      <section id="tradeoffs">
+        <div class="eyebrow">04 / Design judgment</div>
+        <h2>Small surface area. Real boundaries.</h2>
+        <div class="grid">
+          <article class="card">
+            <h3>A conservative delay</h3>
+            <p>
+              Ten minutes reduces intervention on normal scheduler delays, but
+              leaves the queue degraded for a while. There is no per-pool
+              threshold setting in this prototype. A tighter latency objective
+              needs a different policy.
+            </p>
+          </article>
+          <article class="card">
+            <h3>A useful heuristic</h3>
+            <p>
+              The delay of one recovery call is only a proxy for scheduler
+              backlog. Algebraically, the rule measures how old the original
+              schedule was when recovery was requested. It cannot diagnose the
+              cause or guarantee that rescheduling helps.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Recovery can repeat</h3>
+            <p>
+              There is no recovery-attempt cap here. If the replacement wedges
+              again, it can be recovered again. Persistent contention or
+              platform faults still need diagnosis; this mechanism can add
+              cancellations, writes, and scheduling churn.
+            </p>
+          </article>
+        </div>
+        <p class="note">
+          <strong>A shared dependency remains:</strong> recovery also runs on
+          the scheduler. A broad scheduler outage can delay the watchdog, the
+          recovery check, and the replacement job. This is protection against an
+          individual stuck entry, not an independent failover system.
+        </p>
+      </section>
+      <section id="compare">
+        <div class="eyebrow">05 / Competitive analysis</div>
+        <h2>
+          A familiar recovery pattern,<br />with a narrower safety boundary.
+        </h2>
+        <p class="intro">
+          These are comparisons of mechanisms, not interchangeable products or
+          performance benchmarks. The useful distinction is what signals a stall
+          and what happens if the original execution might still have effects.
+        </p>
+        <div
+          class="table-wrap"
+          role="region"
+          aria-label="Comparison of recovery mechanisms"
+          tabindex="0"
+        >
+          <table>
+            <caption>
+              Official documentation checked December 8, 2026. Workpool column
+              describes this proposal.
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">System</th>
+                <th scope="col">Detection &amp; recovery</th>
+                <th scope="col">Developer responsibility</th>
+                <th scope="col">Where it fits better</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Workpool proposal<small>Convex mutations</small></td>
+                <td>
+                  Pending age exceeds 10 minutes plus observed lag; cancel and
+                  requeue through the existing loop.
+                </td>
+                <td>
+                  No new enqueue settings. Atomic mutation semantics support
+                  replacing an uncommitted attempt. Actions and queries
+                  excluded.
+                </td>
+                <td>
+                  Existing Convex pools that need protection from a stranded
+                  mutation occupying capacity.
+                  <a href="https://github.com/convex/workpool/pull/240"
+                    >Implementation</a
+                  >
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  Native Convex scheduler<small>Underlying platform</small>
+                </td>
+                <td>
+                  Scheduled mutations automatically retry internal platform
+                  errors; developer errors fail.
+                </td>
+                <td>
+                  No separate worker fleet. Scheduling from a mutation is
+                  transactional.
+                </td>
+                <td>
+                  Scheduling without Workpool’s bounded pool. This proposal adds
+                  a pool-level escape hatch, not a replacement for the
+                  scheduler.
+                  <a
+                    href="https://docs.convex.dev/scheduling/scheduled-functions"
+                    >Docs</a
+                  >
+                </td>
+              </tr>
+              <tr>
+                <td>BullMQ<small>Worker locks</small></td>
+                <td>
+                  Lost worker locks let stalled jobs return to waiting, or fail
+                  after the configured stall limit.
+                </td>
+                <td>
+                  Keep lock renewal healthy; design for possible repeated
+                  processing. Stall limits provide a bound.
+                </td>
+                <td>
+                  General background workers needing lock-based recovery beyond
+                  transactional mutations.
+                  <a href="https://docs.bullmq.io/guide/jobs/stalled">Docs</a>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  Temporal Activities<small>Timeouts &amp; heartbeats</small>
+                </td>
+                <td>
+                  Execution and heartbeat timeouts detect failed attempts; retry
+                  policy determines subsequent attempts.
+                </td>
+                <td>
+                  Choose timeout and retry policies. Timing out does not
+                  forcibly stop worker code; account for repeated effects.
+                </td>
+                <td>
+                  Long-running operations and durable workflows needing explicit
+                  execution policies and progress reporting.
+                  <a
+                    href="https://docs.temporal.io/encyclopedia/detecting-activity-failures"
+                    >Docs</a
+                  >
+                </td>
+              </tr>
+              <tr>
+                <td>Amazon SQS Standard<small>Visibility timeout</small></td>
+                <td>
+                  An undeleted message becomes visible again after its
+                  visibility timeout expires.
+                </td>
+                <td>
+                  Delete successful messages, extend visibility when needed, and
+                  handle duplicate delivery. Standard queues are at-least-once.
+                </td>
+                <td>
+                  Loosely coupled consumers with application-managed processing
+                  and deduplication.
+                  <a
+                    href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html"
+                    >Docs</a
+                  >
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="fine">
+          Assessment: automatic stalled-work recovery is an established
+          reliability pattern. Workpool’s advantage here is fitting it into the
+          existing Convex transaction and queue model. Its narrower scope, fixed
+          threshold, and absence of a recovery cap are trade-offs, not
+          category-wide advantages.
+        </p>
+      </section>
+      <section id="usefulness">
+        <div class="eyebrow">06 / How useful is it?</div>
+        <h2>Potentially high impact.<br />Frequency still unmeasured.</h2>
+        <div class="verdict">
+          <div class="eyebrow">Recommendation · conditional adoption</div>
+          <p>
+            <strong>Keep this as a focused reliability safeguard.</strong> It is
+            most compelling when a long-lived pending mutation can starve a
+            small, important pool. We have code and deterministic tests for the
+            recovery path, but no production incident rate, before/after latency
+            data, or observed recovery-success rate in this review. A percentage
+            probability of usefulness would be invented.
+          </p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <div class="rating">HIGH CONDITIONAL VALUE</div>
+            <h3>Small, critical mutation pools</h3>
+            <p>
+              One stuck job occupies all capacity at parallelism one. Evidence
+              of this failure in real deployments would make the case strong,
+              especially where a human currently has to intervene.
+            </p>
+          </article>
+          <article class="card">
+            <div class="rating">MODERATE / UNKNOWN VALUE</div>
+            <h3>Larger mixed workloads</h3>
+            <p>
+              One lost slot is a smaller fraction of capacity, but stalls can
+              accumulate. Benefit depends on the number of eligible mutations,
+              persistence of stalls, and whether replacement attempts make
+              progress.
+            </p>
+          </article>
+          <article class="card">
+            <div class="rating">LITTLE DIRECT VALUE</div>
+            <h3>Action or query pools</h3>
+            <p>
+              This timeout path excludes them. It also does not fix slow
+              successful jobs, application errors, or a broadly unavailable
+              scheduler. A loop-runner failure belongs to BatchWorker’s
+              watchdog.
+            </p>
+          </article>
+        </div>
+        <div class="two">
+          <div>
+            <h3>Evidence already available</h3>
+            <ul class="list">
+              <li>
+                Tests cover slot release, commit ordering, cancellation before
+                and after recovery, stale completions, and exclusion of actions
+                and queries.
+              </li>
+              <li>
+                Ordinary mutation failure remains terminal. No new result type
+                or completion-schema variant is required.
+              </li>
+              <li>
+                The implementation was validated locally with 267 tests. That
+                proves tested behavior, not production effectiveness.
+                <a
+                  href="https://github.com/convex/workpool/blob/14a510a/src/component/loop.test.ts"
+                  >Inspect tests</a
+                >.
+              </li>
+            </ul>
+          </div>
+          <div>
+            <h3>What would settle the question</h3>
+            <ol class="list">
+              <li>
+                Count qualifying pending mutations per million mutation starts,
+                split by pool size and pending age.
+              </li>
+              <li>
+                Measure time from recovery to successful completion and how
+                often the same work needs another recovery.
+              </li>
+              <li>
+                Track queued-work latency, occupied-slot minutes, and manual
+                interventions before and after rollout.
+              </li>
+              <li>
+                Revisit the threshold and add alerts or a recovery cap if
+                repeated recovery produces churn without progress.
+              </li>
+            </ol>
+          </div>
+        </div>
+        <p class="fine">
+          These measurements are a proposed evaluation plan; they are not an
+          implemented telemetry dashboard or a claimed experiment result.
+        </p>
+      </section>
+      <section id="sources">
+        <div class="eyebrow">07 / Read the evidence</div>
+        <h2>Sources &amp; scope</h2>
+        <div class="sources">
+          <p>
+            <a href="https://github.com/convex/workpool/pull/240"
+              >Workpool PR #240</a
+            ><br />Feature proposal and implementation history.
+          </p>
+          <p>
+            <a
+              href="https://github.com/convex/workpool/blob/14a510a/src/component/recovery.ts"
+              >Pinned recovery implementation</a
+            ><br />Reference commit: 14a510a. Prototype dev dependency: Convex
+            1.45.0.
+          </p>
+          <p>
+            <a href="https://docs.convex.dev/scheduling/scheduled-functions"
+              >Convex · Scheduled functions</a
+            ><br />Transaction and scheduler semantics.
+          </p>
+          <p>
+            <a href="https://docs.bullmq.io/guide/jobs/stalled"
+              >BullMQ · Stalled jobs</a
+            ><br />Lock loss and stalled-job handling.
+          </p>
+          <p>
+            <a
+              href="https://docs.temporal.io/encyclopedia/detecting-activity-failures"
+              >Temporal · Detecting Activity failures</a
+            ><br />Timeouts, heartbeats, and retry behavior.
+          </p>
+          <p>
+            <a
+              href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html"
+              >Amazon SQS · Visibility timeout</a
+            ><br />Redelivery and consumer responsibilities.
+          </p>
+        </div>
+        <p class="fine">
+          Documentation is current to the review date; it may describe versions
+          newer than this prototype. Product-fit conclusions are analysis, not
+          measured benchmarks. This page is one HTML file: no CDN, build step,
+          analytics, or network dependency to render it. Outbound source links
+          require internet access.
+        </p>
+      </section>
+    </main>
+    <footer class="wrap">
+      WORKPOOL / ENGINEERING NOTES
+      <span style="float: right">Proposal review · December 2026</span>
+    </footer>
+    <script>
+      (function () {
+        const fields = ["kind", "age", "lag", "capacity"];
+        const get = (id) => document.getElementById(id);
+        function update() {
+          const kind = get("kind").value;
+          const age = Number(get("age").value);
+          const lag = Number(get("lag").value);
+          const capacity = Number(get("capacity").value);
+          const eligible = kind === "mutation" && age >= 10 + lag;
+          get("age-value").textContent = age + " min";
+          get("lag-value").textContent = lag + " min";
+          get("capacity-value").textContent = String(capacity);
+          get("decision").textContent =
+            kind !== "mutation"
+              ? "Outside recovery scope"
+              : eligible
+                ? "Eligible to recover"
+                : "Keep waiting";
+          get("equation").textContent =
+            age +
+            " min " +
+            (age >= 10 + lag ? "≥" : "<") +
+            " 10 min + " +
+            lag +
+            " min";
+          get("explanation").textContent =
+            kind !== "mutation"
+              ? "This timeout path only replaces mutations. Pending " +
+                (kind === "query" ? "queries" : "actions") +
+                " are left untouched, regardless of their age."
+              : eligible
+                ? "Cancel the old schedule and queue a retry signal. The loop can release the occupied slot when it processes that signal."
+                : "The pending age has not reached the lag-adjusted threshold. A later recovery check may find it eligible.";
+          const percent = Math.round(1000 / capacity) / 10;
+          get("impact").textContent =
+            percent +
+            "% of pool slots held by this one stuck job. " +
+            (capacity === 1
+              ? "No slot remains for waiting work."
+              : capacity -
+                1 +
+                " other slots remain, assuming no other stuck jobs.");
+        }
+        fields.forEach((id) => get(id).addEventListener("input", update));
+        get("reset").addEventListener("click", () => {
+          get("kind").value = "mutation";
+          get("age").value = "11";
+          get("lag").value = "0";
+          get("capacity").value = "1";
+          update();
+        });
+        update();
+      })();
+    </script>
+  </body>
+</html>
