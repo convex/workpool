@@ -1,3 +1,4 @@
+import batchWorker from "@convex-dev/batch-worker/test";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "./_generated/api.js";
@@ -138,5 +139,28 @@ describe("stats reports", () => {
       logLevel: "REPORT",
     });
     expect(reports()).toEqual([expect.objectContaining({ backlog: 2 })]);
+  });
+
+  async function addDeadLetter() {
+    await t.run(async (ctx) => {
+      const workId = await ctx.db.insert("work", {
+        fnType: "mutation",
+        fnHandle: "test",
+        fnName: "test",
+        attempts: 0,
+      });
+      await ctx.db.insert("deadLetter", {
+        workId,
+        attempt: 0,
+        error: "completion failed",
+      });
+    });
+  }
+
+  it("counts dead-lettered work in diagnostics", async () => {
+    batchWorker.register(t);
+    await addDeadLetter();
+    const diagnostics = await t.query(internal.stats.diagnostics, {});
+    expect(diagnostics).toEqual(expect.objectContaining({ deadLettered: 1 }));
   });
 });

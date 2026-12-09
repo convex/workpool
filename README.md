@@ -294,6 +294,11 @@ npx convex run --component workpool deadLetter:discard '{"id": "..."}'
 scheduler has dropped that record, `list` reports `resultAvailable: false` and
 only `discard` works.
 
+Each job that moves to the queue logs a `deadLettered` event at the default log
+level, so you can alert on it (see
+[Is work dead-lettered](#is-work-dead-lettered)). To see how many are waiting,
+run `npx convex run --component workpool stats:diagnostics`.
+
 ## Get started
 
 ### Pre-requisite: Convex
@@ -562,6 +567,22 @@ Note: to get this data, set the workpool `logLevel` to `"INFO"` (or `"DEBUG"`).
   parse_json('{}') )
 | where parsed_message["component"] == "workpool" and (parsed_message["event"] == "completed") and parsed_message["status"] != "canceled"
 | summarize failure_ratio = avg(iff(parsed_message["status"] != "success", 1, 0))
+  by bin(_time, 5m), function = tostring(parsed_message["fnName"])
+```
+
+### Is work dead-lettered
+
+Reports how many jobs moved to the dead-letter queue, per function, in 5 minute
+intervals. Dead-lettered work stays until it's retried or discarded, so alert
+when this is above zero. See [Dead-lettered work](#dead-lettered-work).
+
+```txt
+['your-dataset']
+| extend parsed_message = iff(isnotnull(parse_json(trim("'", tostring(["data.message"])))),
+  parse_json(trim("'", tostring(["data.message"]))),
+  parse_json('{}') )
+| where parsed_message["component"] == "workpool" and parsed_message["event"] == "deadLettered"
+| summarize dead_lettered = count()
   by bin(_time, 5m), function = tostring(parsed_message["fnName"])
 ```
 

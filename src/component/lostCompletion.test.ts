@@ -249,7 +249,10 @@ describe("lost completion", () => {
     mostRunning = 0;
     mostCompleting = 0;
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   it("re-runs a failed completion once, so its onComplete runs on its own", async () => {
     const t = setup();
@@ -270,11 +273,17 @@ describe("lost completion", () => {
   });
 
   it("dead-letters a failed completion without re-running the mutation", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const t = setup();
     const a = await enqueue(t, "A");
     // The first `complete` and its re-run both fail.
     completeFaults.set(a, 2);
     const b = await enqueue(t, "B");
+    // The default log level, which logs the report and dead-lettering.
+    await t.run(async (ctx) => {
+      const globals = await ctx.db.query("globals").unique();
+      await ctx.db.patch("globals", globals!._id, { logLevel: "REPORT" });
+    });
 
     await drive(t, 10 * MINUTE);
 
@@ -294,6 +303,22 @@ describe("lost completion", () => {
     expect(await t.query(api.lib.status, { id: a })).toEqual({
       state: "finished",
     });
+    // At the default log level, so monitoring can alert on it.
+    expect(
+      info.mock.calls
+        .map(([line]) => (typeof line === "string" ? line : ""))
+        .filter((line) => line.includes('"deadLettered"'))
+        .map((line) => JSON.parse(line)),
+    ).toEqual([
+      expect.objectContaining({
+        component: "workpool",
+        event: "deadLettered",
+        workId: a,
+        fnName: "A",
+        attempt: 0,
+        error: expect.any(String),
+      }),
+    ]);
 
     // Retrying it by hand runs its onComplete with the stored result.
     await t.mutation(internal.deadLetter.retry, { id: letter!.id });
