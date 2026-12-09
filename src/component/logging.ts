@@ -46,6 +46,9 @@ const REPORT = logLevelByName["REPORT"];
 const WARN = logLevelByName["WARN"];
 const ERROR = logLevelByName["ERROR"];
 
+/** Events logged at REPORT as well as INFO and below. */
+const REPORT_EVENTS = new Set(["report", "deadLettered"]);
+
 export function createLogger(level?: LogLevel): Logger {
   const resolvedLevel = effectiveLogLevel(level);
   const levelIndex = logLevelByName[resolvedLevel];
@@ -89,7 +92,7 @@ export function createLogger(level?: LogLevel): Logger {
         event,
         ...payload,
       };
-      if (levelIndex === REPORT && event === "report") {
+      if (levelIndex === REPORT && REPORT_EVENTS.has(event)) {
         console.info(JSON.stringify(fullPayload));
       } else if (levelIndex <= INFO) {
         console.info(JSON.stringify(fullPayload));

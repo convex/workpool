@@ -92,7 +92,6 @@ describe("stats reports", () => {
         event: "report",
         backlog: 2,
         running: 0,
-        deadLettered: 0,
         failureRate: 0.4,
         permanentFailureRate: 0.25,
       }),
@@ -139,9 +138,7 @@ describe("stats reports", () => {
       running: 0,
       logLevel: "REPORT",
     });
-    expect(reports()).toEqual([
-      expect.objectContaining({ backlog: 2, deadLettered: 0 }),
-    ]);
+    expect(reports()).toEqual([expect.objectContaining({ backlog: 2 })]);
   });
 
   async function addDeadLetter() {
@@ -159,26 +156,6 @@ describe("stats reports", () => {
       });
     });
   }
-
-  it("counts dead-lettered work in the report", async () => {
-    await addDeadLetter();
-    await addDeadLetter();
-    await report();
-    expect(reports()).toEqual([
-      expect.objectContaining({ event: "report", deadLettered: 2 }),
-    ]);
-  });
-
-  it("counts dead-lettered work in a deferred report", async () => {
-    await addDeadLetter();
-    for (let i = 0; i < 20; i++) await enqueue(toTimestamp(Date.now() - 1000));
-    await report();
-    expect(reports()).toEqual([]);
-    await t.finishAllScheduledFunctions(vi.runAllTimers);
-    expect(reports()).toEqual([
-      expect.objectContaining({ backlog: 20, deadLettered: 1 }),
-    ]);
-  });
 
   it("counts dead-lettered work in diagnostics", async () => {
     batchWorker.register(t);
