@@ -4,6 +4,7 @@ import {
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "./_generated/server.js";
 import {
   type Config,
@@ -93,6 +94,7 @@ export async function generateReport(
       ...state.report,
       running: state.running.length,
       backlog: pendingStart.page.length,
+      deadLettered: await countDeadLettered(ctx),
     });
   } else {
     await ctx.scheduler.runAfter(0, internal.stats.calculateBacklogAndReport, {
@@ -122,14 +124,29 @@ export const calculateBacklogAndReport = internalMutation({
       ...args.report,
       running: args.running,
       backlog: await (ctx.db.query("pendingStart") as any).count(),
+      deadLettered: await countDeadLettered(ctx),
     });
     return null;
   },
 });
 
+/**
+ * Work waiting in the dead-letter queue. It stays there until it's retried or
+ * discarded by hand, so this stays above zero until someone looks at it.
+ * Recovery adds to the table rarely, so counting it in the main loop seldom
+ * conflicts with those writes.
+ */
+function countDeadLettered(ctx: QueryCtx): Promise<number> {
+  return (ctx.db.query("deadLetter") as any).count();
+}
+
 function recordReport(
   console: Logger,
-  report: Doc<"internalState">["report"] & { running: number; backlog: number },
+  report: Doc<"internalState">["report"] & {
+    running: number;
+    backlog: number;
+    deadLettered: number;
+  },
 ) {
   const { completed, failed, retries } = report;
   const withoutRetries = completed - retries;
@@ -209,6 +226,7 @@ export const diagnostics = internalQuery({
       running: inProgressWork - pendingCompletion,
       completing: pendingCompletion,
       spareCapacity: maxParallelism - inProgressWork,
+      deadLettered: await countDeadLettered(ctx),
       runStatus: runStatus?.kind,
     };
   },

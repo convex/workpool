@@ -1,3 +1,4 @@
+import batchWorker from "@convex-dev/batch-worker/test";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "./_generated/api.js";
@@ -91,6 +92,7 @@ describe("stats reports", () => {
         event: "report",
         backlog: 2,
         running: 0,
+        deadLettered: 0,
         failureRate: 0.4,
         permanentFailureRate: 0.25,
       }),
@@ -137,6 +139,51 @@ describe("stats reports", () => {
       running: 0,
       logLevel: "REPORT",
     });
-    expect(reports()).toEqual([expect.objectContaining({ backlog: 2 })]);
+    expect(reports()).toEqual([
+      expect.objectContaining({ backlog: 2, deadLettered: 0 }),
+    ]);
+  });
+
+  async function addDeadLetter() {
+    await t.run(async (ctx) => {
+      const workId = await ctx.db.insert("work", {
+        fnType: "mutation",
+        fnHandle: "test",
+        fnName: "test",
+        attempts: 0,
+      });
+      await ctx.db.insert("deadLetter", {
+        workId,
+        attempt: 0,
+        error: "completion failed",
+      });
+    });
+  }
+
+  it("counts dead-lettered work in the report", async () => {
+    await addDeadLetter();
+    await addDeadLetter();
+    await report();
+    expect(reports()).toEqual([
+      expect.objectContaining({ event: "report", deadLettered: 2 }),
+    ]);
+  });
+
+  it("counts dead-lettered work in a deferred report", async () => {
+    await addDeadLetter();
+    for (let i = 0; i < 20; i++) await enqueue(toTimestamp(Date.now() - 1000));
+    await report();
+    expect(reports()).toEqual([]);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(reports()).toEqual([
+      expect.objectContaining({ backlog: 20, deadLettered: 1 }),
+    ]);
+  });
+
+  it("counts dead-lettered work in diagnostics", async () => {
+    batchWorker.register(t);
+    await addDeadLetter();
+    const diagnostics = await t.query(internal.stats.diagnostics, {});
+    expect(diagnostics).toEqual(expect.objectContaining({ deadLettered: 1 }));
   });
 });
