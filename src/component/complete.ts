@@ -132,6 +132,7 @@ export async function completeHandler(
       await ctx.db.patch("work", work._id, {
         attempts: work.attempts,
         completionId: undefined,
+        returnValueFileId: undefined,
         completionRerun: undefined,
       });
       const pendingCompletion = await ctx.db

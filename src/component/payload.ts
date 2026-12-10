@@ -7,17 +7,13 @@
  * transaction file budget with every function they call, so each store or read
  * here checks the remaining budget first.
  */
-import {
-  convexToJson,
-  getConvexSize,
-  jsonToConvex,
-  type Value,
-} from "convex/values";
+import { getConvexSize, jsonToConvex, type Value } from "convex/values";
 import type { TransactionMetrics } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { ActionCtx, MutationCtx } from "./_generated/server.js";
 import type { Logger } from "./logging.js";
 import {
+  encodePayload,
   FILE_STORAGE_THRESHOLD,
   layoutPayload,
   MAX_DOC_SIZE,
@@ -28,7 +24,7 @@ import {
 } from "./shared.js";
 
 export function encodeValue(value: Value): Blob {
-  return new Blob([JSON.stringify(convexToJson(value))], {
+  return new Blob([encodePayload(value)], {
     type: "application/json",
   });
 }

@@ -144,18 +144,28 @@ needs an "except the context" path in `deletePayload`, which already has
 ## Compatibility
 
 - **Upgrade, no migration.** All new fields are optional (`work.argsFileId`,
-  `work.contextFileId`, the worker's `argsFileId`, `complete`'s
-  `returnValueFileId`). Existing work, payload documents and in-flight scheduled
-  functions take the same paths as on main.
+  `work.contextFileId`, `work.returnValueFileId`, the worker's `argsFileId`,
+  `complete`'s `returnValueFileId`). Existing work, payload documents and
+  in-flight scheduled functions take the same paths as on main.
 - **Old convex.** `ctx.storage.store` in mutations arrived in convex 1.48. The
   peer dependency stays `^1.47.0`: on 1.47 values up to 1,000,000 B work as
   before, and larger ones fail with main's "too large" error plus a hint to
   upgrade. Return values fall back to inline.
-- **Downgrade to 0.5.0.** Work documents with file fields fail the old schema,
-  so the push fails while file-backed jobs exist (see the pending schema note in
-  the project). Scheduled `complete` calls carrying `returnValueFileId` would
-  fail validation on the old code. Drain or cancel file-backed jobs before
-  downgrading.
+- **Downgrade to 0.5.0 or 0.5.1.** Stop producers and drain jobs, completions,
+  and file-backed callbacks before downgrading. Canceling jobs alone is not
+  enough: their completions and callbacks still need to run. Resolve dead
+  letters (retry or discard) while the file-aware version is still installed.
+  `work.returnValueFileId` now blocks the old work schema while a large return
+  is awaiting completion, including jobs with small args and context. This is
+  only a partial safeguard: after completion hands the files to scheduled
+  `complete:runOnComplete`, the work row is gone. Check that no `complete` or
+  `runOnComplete` is pending/in progress, and resolve failed file-backed
+  callbacks before downgrading; schema validation alone is not a drain check.
+  Old code cannot read these files: 0.5.1 rejects the new completion argument,
+  and retrying that dead letter in 0.5.1 can deliver null as a successful result
+  and leak the file. Upgrade back to the file-aware version to resolve it.
+  Existing prototype rows whose completion record has already expired cannot
+  recover the return file ID retroactively.
 
 ## Behavior differences from main
 

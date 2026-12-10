@@ -1,6 +1,6 @@
 import type { Infer, Validator, Value, VAny } from "convex/values";
 
-import { v } from "convex/values";
+import { convexToJson, v } from "convex/values";
 import { type Logger, logLevel } from "./logging.js";
 
 export const fnType = v.union(
@@ -203,6 +203,11 @@ export const PAYLOAD_DOC_OVERHEAD = 78;
 /** A mutation's file storage limits, shared with any functions it calls. */
 export const MAX_FILES_PER_TRANSACTION = 10;
 export const MAX_FILE_BYTES_PER_TRANSACTION = 1 << 24; // 16 MiB
+
+/** The JSON representation stored in payload files, shared with batch sizing. */
+export function encodePayload(value: Value): string {
+  return JSON.stringify(convexToJson(value));
+}
 
 /** Where a job's args or onComplete context are stored. */
 export type Placement = "inline" | "doc" | "file";

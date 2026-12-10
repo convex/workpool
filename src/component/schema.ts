@@ -75,6 +75,9 @@ export default defineSchema({
     // transaction that schedules it. Recovery checks it instead of the work,
     // and its stored args hold the result if it has to be retried by hand.
     completionId: v.optional(v.id("_scheduled_functions")),
+    // Owned until completion hands it to onComplete or deletes it. Unlike
+    // scheduled args, this reference survives scheduler retention.
+    returnValueFileId: v.optional(v.id("_storage")),
     // Set when recovery has already re-run this attempt's completion once.
     // A second failure goes to the dead-letter queue.
     completionRerun: v.optional(v.boolean()),

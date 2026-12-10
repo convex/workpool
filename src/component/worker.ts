@@ -19,7 +19,6 @@ import type { RunResult } from "./shared.js";
 import { type CompleteJob, vCompleteJob } from "./complete.js";
 import { assert } from "convex-helpers";
 import {
-  deleteFile,
   readArgsInAction,
   readArgsInMutation,
   spillReturnValue,
@@ -101,6 +100,7 @@ export const runMutationWrapper = internalMutation({
     if (work?.attempts === attempt) {
       await ctx.db.patch("work", workId, {
         completionId,
+        returnValueFileId: job.returnValueFileId,
         completionRerun: undefined,
       });
     }
@@ -227,6 +227,7 @@ export const scheduleCompletion = internalMutation({
       // A fresh completion gets its own rerun, as in `runMutationWrapper`.
       await ctx.db.patch("work", job.workId, {
         completionId,
+        returnValueFileId: job.returnValueFileId,
         completionRerun: undefined,
       });
     }
