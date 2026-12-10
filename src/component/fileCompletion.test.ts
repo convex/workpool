@@ -1,11 +1,20 @@
-import { createFunctionHandle, makeFunctionReference } from "convex/server";
+import {
+  createFunctionHandle,
+  makeFunctionReference,
+  type FunctionArgs,
+} from "convex/server";
 import { convexTest } from "convex-test";
 import { getConvexSize, v } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import batchWorker from "@convex-dev/batch-worker/test";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { action, internalMutation, mutation } from "./_generated/server.js";
+import {
+  action,
+  internalMutation,
+  mutation,
+  type MutationCtx,
+} from "./_generated/server.js";
 import schema from "./schema.js";
 import { modules } from "./setup.test.js";
 import { MINUTE, SECOND, HOUR, vResult } from "./shared.js";
@@ -43,6 +52,13 @@ function setup() {
         };
       },
       "./userFns.ts": async () => ({
+        write: mutation({
+          args: {},
+          handler: async (ctx) => {
+            await ctx.db.insert("payload", { args: { effect: "work" } });
+            return "r".repeat(BIG);
+          },
+        }),
         exhaust: mutation({
           args: {},
           handler: async (ctx) => {
@@ -147,7 +163,10 @@ describe("file-backed completion recovery", () => {
     onCompleteRan.mockClear();
     completeFaults.clear();
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 
   it("a failed complete re-run once still delivers the file-backed return value", async () => {
     const t = setup();
@@ -283,6 +302,57 @@ describe("file-backed completion recovery", () => {
       expect(
         await ctx.db.system.query("_scheduled_functions").collect(),
       ).toEqual([]);
+    });
+  });
+
+  it("a catchable success scheduling error cannot commit work with a failed result", async () => {
+    const t = setup();
+    const { workId, fnHandle } = await t.run(async (ctx) => {
+      const fnHandle = await createFunctionHandle(
+        makeFunctionReference<"mutation">("userFns:write"),
+      );
+      const workId = await ctx.db.insert("work", {
+        fnHandle,
+        fnType: "mutation",
+        fnName: "write",
+        fnArgs: {},
+        attempts: 0,
+      });
+      return { workId, fnHandle };
+    });
+    const { runMutationWrapper } = await import("./worker.js");
+    const handler = (
+      runMutationWrapper as unknown as {
+        _handler: (
+          ctx: MutationCtx,
+          args: FunctionArgs<typeof internal.worker.runMutationWrapper>,
+        ) => Promise<void>;
+      }
+    )._handler;
+    await expect(
+      t.run(async (ctx) => {
+        // One recoverable scheduler error: if caught with the user handler's
+        // error, the second (failed-result) scheduling call would succeed.
+        vi.spyOn(ctx.scheduler, "runAfter").mockRejectedValueOnce(
+          new Error("injected scheduling failure"),
+        );
+        await handler(ctx, {
+          workId,
+          fnHandle,
+          fnArgs: {},
+          fnType: "mutation",
+          attempt: 0,
+          logLevel: "ERROR",
+        });
+      }),
+    ).rejects.toThrow(/injected scheduling failure/);
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("payload").collect()).toEqual([]);
+      expect(await ctx.db.system.query("_storage").collect()).toEqual([]);
+      expect(
+        await ctx.db.system.query("_scheduled_functions").collect(),
+      ).toEqual([]);
+      expect(await ctx.db.get("work", workId)).toMatchObject({ attempts: 0 });
     });
   });
 
