@@ -9,6 +9,8 @@ import { internalMutation, internalQuery } from "./_generated/server.js";
 import type { MutationCtx } from "./_generated/server.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { type CompleteJob, completeHandler } from "./complete.js";
+import { deleteFile, deletePayload } from "./payload.js";
+import { createLogger } from "./logging.js";
 import { RECOVERY_READ_BUDGET } from "./recovery.js";
 
 /**
@@ -124,9 +126,21 @@ export const discard = internalMutation({
     await ctx.db.delete("deadLetter", id);
     const work = await currentWork(ctx, letter);
     if (!work) return null;
-    if (work.payloadId && (await ctx.db.get("payload", work.payloadId))) {
-      await ctx.db.delete("payload", work.payloadId);
+    const globals = await ctx.db.query("globals").unique();
+    await deletePayload(ctx, createLogger(globals?.logLevel), work);
+    // Older prototype rows may only have the file ID in scheduled args.
+    // New rows retain ownership even after that record expires.
+    let returnValueFileId = work.returnValueFileId;
+    if (!returnValueFileId && letter.completionId) {
+      const completion = await ctx.db.system.get(
+        "_scheduled_functions",
+        letter.completionId,
+      );
+      returnValueFileId =
+        (completion && findJob(completion, letter)?.returnValueFileId) ||
+        undefined;
     }
+    if (returnValueFileId) await deleteFile(ctx, returnValueFileId);
     await ctx.db.delete("work", work._id);
     return null;
   },

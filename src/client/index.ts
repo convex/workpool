@@ -25,6 +25,10 @@ import { type LogLevel } from "../component/logging.js";
 import {
   type Config,
   DEFAULT_RETRY_BEHAVIOR,
+  encodePayload,
+  layoutPayload,
+  MAX_FILE_BYTES_PER_TRANSACTION,
+  MAX_FILES_PER_TRANSACTION,
   type RetryBehavior,
   type RunResult,
   type OnCompleteArgs as SharedOnCompleteArgs,
@@ -644,6 +648,13 @@ export async function enqueueBatch<
   const MAX_BATCH_SIZE = 8_000_000;
   let currentBatch = [];
   let currentBatchSize = 0;
+  let currentBatchFiles = 0;
+  let currentBatchFileBytes = 0;
+  const encoder = new TextEncoder();
+  let encodedContextSize: number | undefined;
+  const context = defaults.onComplete?.context;
+  const contextSize =
+    context === undefined ? 0 : getConvexSize(context as Value);
 
   for (const fnArgs of fnArgsArray) {
     const item = {
@@ -652,19 +663,43 @@ export async function enqueueBatch<
       fnType,
     };
     const itemSize = getConvexSize(item as Value);
+    // Args and context too large for a document are stored as files, and a
+    // mutation can only store so many.
+    const layout = layoutPayload(getConvexSize(fnArgs as Value), contextSize);
+    const itemFiles =
+      Number(layout.args === "file") + Number(layout.context === "file");
+
+    // Convex values (especially float/int64 arrays) can expand in JSON.
+    // Count the exact UTF-8 bytes the component will store, including a
+    // separate context file for each job. Keep the argument-size cap too.
+    if (layout.context === "file") {
+      encodedContextSize ??= encoder.encode(
+        encodePayload(context as Value),
+      ).byteLength;
+    }
+    const itemFileBytes =
+      (layout.args === "file"
+        ? encoder.encode(encodePayload(fnArgs as Value)).byteLength
+        : 0) + (layout.context === "file" ? encodedContextSize! : 0);
 
     // If adding this item would exceed the limit, start a new batch
     if (
       currentBatch.length > 0 &&
-      currentBatchSize + itemSize > MAX_BATCH_SIZE
+      (currentBatchSize + itemSize > MAX_BATCH_SIZE ||
+        currentBatchFiles + itemFiles > MAX_FILES_PER_TRANSACTION ||
+        currentBatchFileBytes + itemFileBytes > MAX_FILE_BYTES_PER_TRANSACTION)
     ) {
       batches.push({ items: currentBatch });
       currentBatch = [];
       currentBatchSize = 0;
+      currentBatchFiles = 0;
+      currentBatchFileBytes = 0;
     }
 
     currentBatch.push(item);
     currentBatchSize += itemSize;
+    currentBatchFiles += itemFiles;
+    currentBatchFileBytes += itemFileBytes;
   }
 
   // Add the last batch if it has items

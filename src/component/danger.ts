@@ -3,6 +3,7 @@ import { kickMainLoop } from "./kick.js";
 import { internal } from "./_generated/api.js";
 import { internalMutation, type MutationCtx } from "./_generated/server.js";
 import { findPendingStart } from "./pendingStart.js";
+import { deletePayload } from "./payload.js";
 
 const DEFAULT_OLDER_THAN = 1000 * 60 * 60 * 24;
 
@@ -21,7 +22,7 @@ export const clearPending = internalMutation({
       .order("desc")) {
       const work = await ctx.db.get("work", entry.workId);
       if (work) {
-        if (work.payloadId) await ctx.db.delete("payload", work.payloadId);
+        await deletePayload(ctx, console, work);
         await ctx.db.delete("work", work._id);
       }
       await ctx.db.delete("pendingStart", entry._id);
@@ -72,9 +73,7 @@ export const clearOldWork = internalMutation({
         await ctx.db.delete("pendingCancelation", pendingCancelation._id);
       }
       // Clean up any large data stored separately
-      if (entry.payloadId) {
-        await ctx.db.delete("payload", entry.payloadId);
-      }
+      await deletePayload(ctx, console, entry);
       console.debug(
         `cleared ${entry.fnName}: ${entry.fnArgs} (${Object.entries({
           pendingStart,

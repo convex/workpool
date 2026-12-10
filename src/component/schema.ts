@@ -62,6 +62,9 @@ export default defineSchema({
     // Reference to large args/onComplete context if stored separately
     payloadId: v.optional(v.id("payload")),
     payloadSize: v.optional(v.number()),
+    // Args or context too large for the payload document, in file storage.
+    argsFileId: v.optional(v.id("_storage")),
+    contextFileId: v.optional(v.id("_storage")),
     attempts: v.number(), // number of completed attempts
     onComplete: v.optional(vOnCompleteFnContext),
     retryBehavior: v.optional(retryBehavior),
@@ -72,6 +75,9 @@ export default defineSchema({
     // transaction that schedules it. Recovery checks it instead of the work,
     // and its stored args hold the result if it has to be retried by hand.
     completionId: v.optional(v.id("_scheduled_functions")),
+    // Owned until completion hands it to onComplete or deletes it. Unlike
+    // scheduled args, this reference survives scheduler retention.
+    returnValueFileId: v.optional(v.id("_storage")),
     // Set when recovery has already re-run this attempt's completion once.
     // A second failure goes to the dead-letter queue.
     completionRerun: v.optional(v.boolean()),
@@ -117,7 +123,8 @@ export default defineSchema({
     error: v.string(),
   }).index("workId", ["workId", "attempt"]),
 
-  // Store large data separately to avoid document size limits
+  // Store large data separately to avoid document size limits. Values too
+  // large for a document go to file storage instead (work.argsFileId).
   payload: defineTable({
     args: v.optional(v.record(v.string(), v.any())),
     context: v.optional(v.any()),
