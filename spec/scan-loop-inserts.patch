@@ -1,0 +1,21 @@
+--- a/src/component/loop.ts
++++ b/src/component/loop.ts
+@@ -856,11 +856,16 @@
+   work: Doc<"work">,
+   runAt: number,
+ ) {
+-  // Date.now() is at least this mutation's snapshot, so these entries cannot
+-  // land behind the incoming cursor, which is bounded by the query's snapshot.
++  // `run` sets segmentCursors.incoming no higher than the latest segment
++  // `getBatch` read, which is at most getBatch's Date.now(). This entry is
++  // keyed from run's Date.now(). If that clock reads earlier than getBatch's
++  // did, the entry lands behind the cursor, where the segment scan in
++  // `queryPending` never looks. scanTs lets the sweep in `queryPending` find
++  // it anyway (spec/StartQueue.tla, ScanLoopInserts).
+   const pendingStartId = await ctx.db.insert("pendingStart", {
+     workId: work._id,
+     segment: toTimestamp(runAt),
++    scanTs: ctx.db.vars.commitTs,
+   });
+   await ctx.db.patch("work", work._id, { pendingStartId });
+ }
