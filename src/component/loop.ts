@@ -606,7 +606,12 @@ async function scheduleCanceledCompletion(
       completionId: scheduledId,
       completionRerun: undefined,
     });
-    state.running.push({ workId: job.workId, scheduledId, started });
+    state.running.push({
+      workId: job.workId,
+      scheduledId,
+      started,
+      attempt: job.attempt,
+    });
   }
 }
 
@@ -641,7 +646,12 @@ async function handleRecovery(
           }
           return null;
         }
-        return { ...r, attempt: work.attempts };
+        // `recover` fails the attempt it is given if `r.scheduledId` failed.
+        // That function ran attempt `r.attempt`. If `complete` has already
+        // moved the work to a later attempt, `work.attempts` names an attempt
+        // this function never ran, and `recover` would fail it by mistake
+        // (spec/Workpool.tla, RecoverJudgesOwnAttempt).
+        return { ...r, attempt: r.attempt ?? work.attempts };
       }),
     )
   ).flatMap((r) => (r ? [r] : []));
@@ -730,18 +740,8 @@ async function beginWorkBatch(
   }>,
   console: Logger,
   logLevel: LogLevel,
-): Promise<
-  Array<{
-    workId: Id<"work">;
-    scheduledId: Id<"_scheduled_functions">;
-    started: number;
-  }>
-> {
-  const running: Array<{
-    workId: Id<"work">;
-    scheduledId: Id<"_scheduled_functions">;
-    started: number;
-  }> = [];
+): Promise<Doc<"internalState">["running"]> {
+  const running: Doc<"internalState">["running"] = [];
   const actionOrQuery = starts.filter(
     ({ work }) => work.fnType === "action" || work.fnType === "query",
   );
@@ -765,7 +765,12 @@ async function beginWorkBatch(
     const started = Date.now();
     for (const { work, lagMs } of batch) {
       recordStarted(console, work, lagMs, scheduledId);
-      running.push({ workId: work._id, scheduledId, started });
+      running.push({
+        workId: work._id,
+        scheduledId,
+        started,
+        attempt: work.attempts,
+      });
     }
   }
 
@@ -791,6 +796,7 @@ async function beginWorkBatch(
       workId: work._id,
       scheduledId,
       started: Date.now(),
+      attempt: work.attempts,
     });
   }
 

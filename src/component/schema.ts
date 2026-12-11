@@ -49,6 +49,9 @@ export default defineSchema({
         workId: v.id("work"),
         scheduledId: v.id("_scheduled_functions"),
         started: v.number(),
+        // work.attempts when `scheduledId` was scheduled. Absent on entries
+        // written before this field existed.
+        attempt: v.optional(v.number()),
       }),
     ),
   }),
