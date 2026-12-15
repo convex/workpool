@@ -45,6 +45,12 @@ export {
   isRescheduleError,
   type RescheduleOptions,
 } from "../component/errors.js";
+import type { Continuation } from "../component/continue.js";
+export {
+  continueWith,
+  vContinuation,
+  type Continuation,
+} from "../component/continue.js";
 export { logLevel as vLogLevel, type LogLevel } from "../component/logging.js";
 export { retryBehavior as vRetryBehavior } from "../component/shared.js";
 
@@ -70,6 +76,73 @@ export const vOnComplete = vOnCompleteArgs(v.any());
 export const vOnCompleteValidator = vOnCompleteArgs;
 
 export type WorkpoolComponent = ComponentApi;
+
+/**
+ * The function reference each enqueue method accepts: a function taking
+ * `Args` whose return value is what onComplete expects (`ReturnType`) or a
+ * continuation from `continueWith`. `Fn` is inferred as the whole reference,
+ * so `ContinuationArgsMatch` checks a continuation's args against `Args` even
+ * when there's no typed onComplete to infer `ReturnType` from (it then falls
+ * back to `unknown`, which accepts anything). Inferring the whole reference,
+ * not just its return type, keeps a union of references with different
+ * return types (`flag ? internal.a.f : internal.a.g`) assignable: a single
+ * inferred return type would come from one member and reject the other.
+ */
+type EnqueueableFunction<
+  Type extends FunctionType,
+  Args extends DefaultFunctionArgs,
+  ReturnType,
+  Fn,
+> = Fn &
+  FunctionReference<
+    Type,
+    FunctionVisibility,
+    Args,
+    NoInfer<ReturnType> | Continuation<any>
+  > &
+  ContinuationArgsMatch<FunctionReturnOf<Fn>, Args>;
+
+/** The return type of a function reference, or of each member of a union. */
+type FunctionReturnOf<Fn> =
+  Fn extends FunctionReference<any, any, any, infer R> ? R : never;
+
+/**
+ * A job that returns `continueWith(nextArgs)` runs again with `nextArgs`, so
+ * they must fit the job's `Args`. Resolves to `unknown` (no constraint) when
+ * they do or the function never continues, and to a type no function
+ * reference has otherwise, so tsc rejects the `fn` argument. A function whose
+ * `returns` validator uses `vContinuation` returns `Continuation<any>`, which
+ * always passes: the validator doesn't know the next step's args. Keys the
+ * job's args don't have are rejected too (`continueWith({ cursr })`), since
+ * assignability alone allows them and the next step's argument validator
+ * would then fail at runtime.
+ */
+type ContinuationArgsMatch<FnReturn, Args> = [
+  Extract<FnReturn, Continuation<any>>,
+] extends [{ args: NoInfer<Args> }]
+  ? [
+      ExtraContinuationKeys<Extract<FnReturn, Continuation<any>>, Args>,
+    ] extends [never]
+    ? unknown
+    : {
+        "continueWith args have keys the function's args don't": ExtraContinuationKeys<
+          Extract<FnReturn, Continuation<any>>,
+          Args
+        >;
+      }
+  : { "continueWith args must match the function's args": NoInfer<Args> };
+
+/**
+ * Keys in a continuation's args that `Args` doesn't have, across each member
+ * of a union of continuations. `Continuation<any>` (from `vContinuation`) has
+ * none, since its args are `any`.
+ */
+type ExtraContinuationKeys<C, Args> =
+  C extends Continuation<infer ContArgs>
+    ? 0 extends 1 & ContArgs
+      ? never
+      : Exclude<keyof ContArgs, keyof Args>
+    : never;
 
 export class Workpool {
   /**
@@ -98,14 +171,14 @@ export class Workpool {
    *   onComplete handling, and scheduling via `runAt` or `runAfter`.
    * @returns The ID of the work that was enqueued.
    */
-  async enqueueAction<Args extends DefaultFunctionArgs, Context, ReturnType>(
+  async enqueueAction<
+    Args extends DefaultFunctionArgs,
+    Context,
+    ReturnType,
+    Fn = unknown,
+  >(
     ctx: MutationCtx | ActionCtx,
-    fn: FunctionReference<
-      "action",
-      FunctionVisibility,
-      Args,
-      NoInfer<ReturnType>
-    >,
+    fn: EnqueueableFunction<"action", Args, ReturnType, Fn>,
     fnArgs: Args,
     options?: RetryOption & EnqueueOptions<Context, ReturnType>,
   ): Promise<WorkId> {
@@ -137,14 +210,10 @@ export class Workpool {
     Args extends DefaultFunctionArgs,
     Context,
     ReturnType,
+    Fn = unknown,
   >(
     ctx: MutationCtx | ActionCtx,
-    fn: FunctionReference<
-      "action",
-      FunctionVisibility,
-      Args,
-      NoInfer<ReturnType>
-    >,
+    fn: EnqueueableFunction<"action", Args, ReturnType, Fn>,
     argsArray: Array<Args>,
     options?: RetryOption & EnqueueOptions<Context, ReturnType>,
   ): Promise<WorkId[]> {
@@ -173,14 +242,14 @@ export class Workpool {
    * @param options - The options for the mutation to specify onComplete handling
    *   and scheduling via `runAt` or `runAfter`.
    */
-  async enqueueMutation<Args extends DefaultFunctionArgs, Context, ReturnType>(
+  async enqueueMutation<
+    Args extends DefaultFunctionArgs,
+    Context,
+    ReturnType,
+    Fn = unknown,
+  >(
     ctx: MutationCtx | ActionCtx,
-    fn: FunctionReference<
-      "mutation",
-      FunctionVisibility,
-      Args,
-      NoInfer<ReturnType>
-    >,
+    fn: EnqueueableFunction<"mutation", Args, ReturnType, Fn>,
     fnArgs: Args,
     options?: EnqueueOptions<Context, ReturnType>,
   ): Promise<WorkId> {
@@ -204,14 +273,10 @@ export class Workpool {
     Args extends DefaultFunctionArgs,
     Context,
     ReturnType,
+    Fn = unknown,
   >(
     ctx: MutationCtx | ActionCtx,
-    fn: FunctionReference<
-      "mutation",
-      FunctionVisibility,
-      Args,
-      NoInfer<ReturnType>
-    >,
+    fn: EnqueueableFunction<"mutation", Args, ReturnType, Fn>,
     argsArray: Array<Args>,
     options?: EnqueueOptions<Context, ReturnType>,
   ): Promise<WorkId[]> {
@@ -233,14 +298,14 @@ export class Workpool {
    * @param options - The options for the query to specify onComplete handling
    *   and scheduling via `runAt` or `runAfter`.
    */
-  async enqueueQuery<Args extends DefaultFunctionArgs, Context, ReturnType>(
+  async enqueueQuery<
+    Args extends DefaultFunctionArgs,
+    Context,
+    ReturnType,
+    Fn = unknown,
+  >(
     ctx: MutationCtx | ActionCtx,
-    fn: FunctionReference<
-      "query",
-      FunctionVisibility,
-      Args,
-      NoInfer<ReturnType>
-    >,
+    fn: EnqueueableFunction<"query", Args, ReturnType, Fn>,
     fnArgs: Args,
     options?: EnqueueOptions<Context, ReturnType>,
   ): Promise<WorkId> {
@@ -265,14 +330,10 @@ export class Workpool {
     Args extends DefaultFunctionArgs,
     Context,
     ReturnType,
+    Fn = unknown,
   >(
     ctx: MutationCtx | ActionCtx,
-    fn: FunctionReference<
-      "query",
-      FunctionVisibility,
-      Args,
-      NoInfer<ReturnType>
-    >,
+    fn: EnqueueableFunction<"query", Args, ReturnType, Fn>,
     argsArray: Array<Args>,
     options?: EnqueueOptions<Context, ReturnType>,
   ): Promise<WorkId[]> {
@@ -321,7 +382,8 @@ export class Workpool {
    * - `{ state: "finished" }`
    *
    * `previousAttempts` counts attempts toward `retry.maxAttempts`, so
-   * attempts that threw `RescheduleError` aren't included.
+   * attempts that threw `RescheduleError` aren't included, and it starts
+   * again at 0 at each `continueWith` step.
    */
   async status(
     ctx: QueryCtx | MutationCtx | ActionCtx,
@@ -636,11 +698,12 @@ export async function enqueueBatch<
   Args extends DefaultFunctionArgs,
   ReturnType,
   Context,
+  Fn = unknown,
 >(
   component: WorkpoolComponent,
   ctx: MutationCtx | ActionCtx,
   fnType: FnType,
-  fn: FunctionReference<FnType, FunctionVisibility, Args, NoInfer<ReturnType>>,
+  fn: EnqueueableFunction<FnType, Args, ReturnType, Fn>,
   fnArgsArray: Array<Args>,
   options: EnqueueOptions<Context, ReturnType> & {
     retryBehavior?: RetryBehavior;
@@ -699,11 +762,12 @@ export async function enqueue<
   Args extends DefaultFunctionArgs,
   ReturnType,
   Context,
+  Fn = unknown,
 >(
   component: WorkpoolComponent,
   ctx: MutationCtx | ActionCtx,
   fnType: FnType,
-  fn: FunctionReference<FnType, FunctionVisibility, Args, NoInfer<ReturnType>>,
+  fn: EnqueueableFunction<FnType, Args, ReturnType, Fn>,
   fnArgs: Args,
   options: EnqueueOptions<Context, ReturnType> & {
     retryBehavior?: RetryBehavior;

@@ -478,6 +478,42 @@ stops a job that reschedules itself forever. If yours might, pass a deadline in
 its arguments and give up once it's passed, or cancel it. Delays longer than
 four years are shortened to four years.
 
+#### Continuing with new arguments
+
+For work that happens in steps, such as paging through a table, return
+`continueWith(nextArgs)` from the job. Workpool then runs the same function
+again with `nextArgs`. Unlike throwing, returning commits a mutation's writes,
+so each step keeps its progress. `onComplete` is called once, when the last step
+returns something other than `continueWith`, or when the job fails, is canceled,
+or its next args are too big to store.
+
+```ts
+import { continueWith } from "@convex-dev/workpool";
+
+export const countPosts = internalMutation({
+  args: { cursor: v.union(v.string(), v.null()), total: v.number() },
+  handler: async (ctx, { cursor, total }) => {
+    const page = await ctx.db
+      .query("posts")
+      .paginate({ cursor, numItems: 100 });
+    total += page.page.length;
+    if (!page.isDone) {
+      return continueWith({ cursor: page.continueCursor, total });
+    }
+    return total; // onComplete receives this
+  },
+});
+```
+
+To wait before the next step, pass `{ delayMs }` as the second argument. Each
+step starts with a fresh set of retries, so failures in one step don't count
+against the next, and `previousAttempts` in `status` starts again at 0. If you
+cancel the job, the next step doesn't run.
+
+If your function has a `returns` validator, add `vContinuation` to it, e.g.
+`returns: v.union(v.number(), vContinuation)`. Enqueue then can't type-check the
+args you pass to `continueWith`, as it does when the return type is inferred.
+
 ## Optimizations with and without Workpool
 
 The benefit of Workpool is that it won't fall over if there are many jobs
@@ -595,7 +631,7 @@ Note: to get this data, set the workpool `logLevel` to `"INFO"` (or `"DEBUG"`).
 | extend parsed_message = iff( 	isnotnull(parse_json(trim("'", tostring(["data.message"])))),
   parse_json(trim("'", tostring(["data.message"]))),
   parse_json('{}') )
-| where parsed_message["component"] == "workpool" and (parsed_message["event"] == "completed") and parsed_message["status"] !in ("canceled", "rescheduled")
+| where parsed_message["component"] == "workpool" and (parsed_message["event"] == "completed") and parsed_message["status"] !in ("canceled", "rescheduled", "continued")
 | summarize failure_ratio = avg(iff(parsed_message["status"] != "success", 1, 0))
   by bin(_time, 5m), function = tostring(parsed_message["fnName"])
 ```
