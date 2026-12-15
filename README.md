@@ -443,6 +443,41 @@ export const sendEmail = action({
 });
 ```
 
+#### Running a job again later
+
+To run a job again later with the same arguments, without using up a retry
+attempt, throw a `RescheduleError`. This works for actions, mutations, and
+queries, and whether or not retries are enabled. For example, when a third party
+rate limits you, or what the job needs isn't ready yet:
+
+```ts
+import { RescheduleError } from "@convex-dev/workpool";
+
+export const syncAccount = internalAction({
+  args: { accountId: v.string() },
+  handler: async (ctx, { accountId }) => {
+    const response = await fetch(`https://api.example.com/sync/${accountId}`);
+    if (response.status === 429) {
+      // Wait as many seconds as the API asks, or a minute if it doesn't say.
+      const seconds = Number(response.headers.get("Retry-After")) || 60;
+      throw new RescheduleError({ delayMs: seconds * 1000 });
+    }
+    // ...
+  },
+});
+```
+
+While it waits, the job stays pending and `onComplete` isn't called. If you
+cancel it in the meantime, it won't run again and its result is `canceled`. As
+with any thrown error, a mutation that throws `RescheduleError` rolls back its
+writes.
+
+Rescheduling doesn't use up a retry, so it doesn't count toward `maxAttempts`,
+the retry backoff, or `previousAttempts` in `status`. That also means nothing
+stops a job that reschedules itself forever. If yours might, pass a deadline in
+its arguments and give up once it's passed, or cancel it. Delays longer than
+four years are shortened to four years.
+
 ## Optimizations with and without Workpool
 
 The benefit of Workpool is that it won't fall over if there are many jobs
@@ -560,7 +595,7 @@ Note: to get this data, set the workpool `logLevel` to `"INFO"` (or `"DEBUG"`).
 | extend parsed_message = iff( 	isnotnull(parse_json(trim("'", tostring(["data.message"])))),
   parse_json(trim("'", tostring(["data.message"]))),
   parse_json('{}') )
-| where parsed_message["component"] == "workpool" and (parsed_message["event"] == "completed") and parsed_message["status"] != "canceled"
+| where parsed_message["component"] == "workpool" and (parsed_message["event"] == "completed") and parsed_message["status"] !in ("canceled", "rescheduled")
 | summarize failure_ratio = avg(iff(parsed_message["status"] != "success", 1, 0))
   by bin(_time, 5m), function = tostring(parsed_message["fnName"])
 ```

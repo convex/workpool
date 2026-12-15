@@ -23,6 +23,7 @@ import {
 import {
   boundDelay,
   type Config,
+  countedAttempts,
   DEFAULT_MAX_PARALLELISM,
   fromTimestamp,
   fromSegment,
@@ -36,6 +37,7 @@ import {
 } from "./shared.js";
 import { generateReport, recordCompleted, recordStarted } from "./stats.js";
 import { findPendingStart } from "./pendingStart.js";
+import { assert } from "convex-helpers";
 
 const CANCELLATION_BATCH_SIZE = 64; // the only queue that can get unbounded.
 export const RECOVERY_BATCH_SIZE = 32;
@@ -64,6 +66,9 @@ export const INITIAL_STATE: WithoutSystemFields<Doc<"internalState">> = {
     succeeded: 0,
     failed: 0,
     retries: 0,
+    // No `rescheduled: 0` here: 0.5.0's report validator has no such field,
+    // so writing it would block a rollback even on pools that never used
+    // RescheduleError. handleCompletions sets it on the first reschedule.
     canceled: 0,
     lastReportTs: 0,
   },
@@ -77,6 +82,7 @@ const vCompletion = v.object({
   workId: v.id("work"),
   runResult: vResult,
   retry: v.boolean(),
+  rescheduleDelayMs: v.optional(v.number()),
   segment: v.int64(),
 });
 type Completion = Infer<typeof vCompletion>;
@@ -185,6 +191,9 @@ export const getBatch = internalQuery({
           workId: c.workId,
           runResult: c.runResult,
           retry: c.retry,
+          ...(c.rescheduleDelayMs !== undefined
+            ? { rescheduleDelayMs: c.rescheduleDelayMs }
+            : {}),
           segment: c.segment as bigint,
         })),
         cancelations: cancelations.map((c) => ({
@@ -321,6 +330,8 @@ export const run = internalMutation({
         succeeded: 0,
         failed: 0,
         retries: 0,
+        // Left out until nonzero so 0.5.0 can still read this document; see
+        // INITIAL_STATE.
         canceled: 0,
         lastReportTs,
       };
@@ -520,9 +531,14 @@ async function handleCompletions(
           console.warn(`[main] ${c.workId} is gone, but trying to complete`);
           return;
         }
-        if (await rescheduleJob(ctx, work, console)) {
-          state.report.retries++;
-          recordCompleted(console, work, "retrying", undefined);
+        if (await rescheduleJob(ctx, work, console, c.rescheduleDelayMs)) {
+          if (c.rescheduleDelayMs !== undefined) {
+            state.report.rescheduled = (state.report.rescheduled ?? 0) + 1;
+            recordCompleted(console, work, "rescheduled", undefined);
+          } else {
+            state.report.retries++;
+            recordCompleted(console, work, "retrying", undefined);
+          }
         } else {
           // We don't retry if it's been canceled in the mean time.
           await queueCanceled(ctx, work);
@@ -821,7 +837,8 @@ async function beginWorkBatch(
 }
 
 /**
- * Reschedules a job for retry.
+ * Reschedules a job for retry, or after `delayMs` if the job asked to be
+ * rescheduled.
  * If it's been canceled in the mean time, don't retry.
  * @returns true if the job was rescheduled, false if it was not.
  */
@@ -829,6 +846,7 @@ async function rescheduleJob(
   ctx: MutationCtx,
   work: Doc<"work">,
   console: Logger,
+  delayMs: number | undefined,
 ): Promise<boolean> {
   const pendingCancelation = await ctx.db
     .query("pendingCancelation")
@@ -842,7 +860,7 @@ async function rescheduleJob(
   if (work.canceled) {
     return false;
   }
-  if (!work.retryBehavior) {
+  if (delayMs === undefined && !work.retryBehavior) {
     console.warn(`[main] ${work._id} has no retryBehavior so not retrying`);
     return false;
   }
@@ -851,16 +869,23 @@ async function rescheduleJob(
     console.error(`[main] ${work._id} already in pendingStart so not retrying`);
     return false;
   }
-  const backoffMs =
-    work.retryBehavior.initialBackoffMs *
-    Math.pow(work.retryBehavior.base, work.attempts - 1);
-  const requestedMs = withJitter(backoffMs);
-  // Nothing bounds the configured backoff, and it may not even be a number.
-  const nextAttempt = boundDelay(requestedMs);
-  if (nextAttempt !== requestedMs) {
-    console.warn(
-      `[main] ${work._id} retry backoff of ${requestedMs}ms is out of range, retrying in ${nextAttempt}ms`,
-    );
+  let nextAttempt: number;
+  if (delayMs !== undefined) {
+    // Bounded when thrown, but the error data can be built by hand.
+    nextAttempt = boundDelay(delayMs);
+  } else {
+    assert(work.retryBehavior);
+    const backoffMs =
+      work.retryBehavior.initialBackoffMs *
+      Math.pow(work.retryBehavior.base, countedAttempts(work) - 1);
+    const requestedMs = withJitter(backoffMs);
+    // Nothing bounds the configured backoff, and it may not even be a number.
+    nextAttempt = boundDelay(requestedMs);
+    if (nextAttempt !== requestedMs) {
+      console.warn(
+        `[main] ${work._id} retry backoff of ${requestedMs}ms is out of range, retrying in ${nextAttempt}ms`,
+      );
+    }
   }
   await insertPendingStart(ctx, work, Date.now() + nextAttempt);
   return true;
