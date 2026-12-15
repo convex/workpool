@@ -14,6 +14,7 @@ import {
   type ActionCtx,
 } from "./_generated/server.js";
 import { failedResult, getReschedule, isNonRetryableError } from "./errors.js";
+import { getContinuation } from "./continue.js";
 import { createLogger, type Logger, logLevel } from "./logging.js";
 import type { RunResult } from "./shared.js";
 import { type CompleteJob, vCompleteJob } from "./complete.js";
@@ -58,7 +59,11 @@ export const runMutationWrapper = internalMutation({
       const returnValue = await (args.fnType === "query"
         ? ctx.runQuery(args.fnHandle as FunctionHandle<"query">, fnArgs)
         : ctx.runMutation(args.fnHandle as FunctionHandle<"mutation">, fnArgs));
-      job = { workId, runResult: { kind: "success", returnValue }, attempt };
+      job = {
+        workId,
+        attempt,
+        ...success(console, workId, returnValue, args.fnType),
+      };
     } catch (e: unknown) {
       job = { workId, attempt, ...failure(console, workId, e) };
     }
@@ -219,12 +224,51 @@ async function runOne(
       args.fnType === "action"
         ? await ctx.runAction(args.fnHandle as FunctionHandle<"action">, fnArgs)
         : await ctx.runQuery(args.fnHandle as FunctionHandle<"query">, fnArgs);
-    const runResult: RunResult = { kind: "success", returnValue };
-    return { runResult, runOnCompleteInline: true };
+    return {
+      ...success(console, args.workId, returnValue, args.fnType),
+      runOnCompleteInline: true,
+    };
   } catch (e: unknown) {
     // We let the main loop handle the retries.
     return failure(console, args.workId, e);
   }
+}
+
+/** How a job that returned should complete: continued, or succeeded. */
+function success(
+  console: Logger,
+  workId: Id<"work">,
+  returnValue: unknown,
+  fnType: "action" | "mutation" | "query",
+) {
+  const continuation = getContinuation(returnValue);
+  if (continuation && "error" in continuation) {
+    // A hand-built marker object with bad args: running the next step would
+    // fail anyway, and reporting it as success would hand onComplete the
+    // marker object as the result. Retrying would return the same value.
+    // A mutation returned normally, so runMutationWrapper's transaction
+    // commits its writes; say so, since a failed result usually means the
+    // writes rolled back.
+    const error =
+      fnType === "mutation"
+        ? `${continuation.error}. The mutation's writes were committed.`
+        : continuation.error;
+    console.error(`[worker] ${workId} ${error}`);
+    return {
+      runResult: { kind: "failed", error } as RunResult,
+      nonRetryable: true,
+    };
+  }
+  if (continuation) {
+    console.info(
+      `[worker] ${workId} continues with new args in ${continuation.delayMs}ms`,
+    );
+    // The args are stored on the work, so don't also pass them as a result.
+    const runResult: RunResult = { kind: "success", returnValue: null };
+    return { runResult, continueWith: continuation };
+  }
+  const runResult: RunResult = { kind: "success", returnValue };
+  return { runResult };
 }
 
 /** How a job that threw should complete: rescheduled, or failed. */
