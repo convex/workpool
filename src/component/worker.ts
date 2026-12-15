@@ -13,7 +13,7 @@ import {
   internalQuery,
   type ActionCtx,
 } from "./_generated/server.js";
-import { failedResult, isNonRetryableError } from "./errors.js";
+import { failedResult, getReschedule, isNonRetryableError } from "./errors.js";
 import { createLogger, type Logger, logLevel } from "./logging.js";
 import type { RunResult } from "./shared.js";
 import { type CompleteJob, vCompleteJob } from "./complete.js";
@@ -60,13 +60,7 @@ export const runMutationWrapper = internalMutation({
         : ctx.runMutation(args.fnHandle as FunctionHandle<"mutation">, fnArgs));
       job = { workId, runResult: { kind: "success", returnValue }, attempt };
     } catch (e: unknown) {
-      console.error(e);
-      job = {
-        workId,
-        runResult: failedResult(e),
-        attempt,
-        nonRetryable: isNonRetryableError(e),
-      };
+      job = { workId, attempt, ...failure(console, workId, e) };
     }
     // Scheduling stays outside the try: if it throws, the wrapper fails and
     // the work's writes roll back, so recovery can safely treat it as failed.
@@ -100,6 +94,7 @@ export const runActionWrapper = internalAction({
 
     const status = await runOne(ctx, console, {
       ...args,
+      workId,
       fnType: "action",
     });
     await completeInline(ctx, console, {
@@ -198,6 +193,7 @@ async function runOne(
   ctx: ActionCtx,
   console: Logger,
   args: {
+    workId: Id<"work">;
     fnHandle: string;
     fnArgs?: Record<string, unknown>;
     payloadId?: Id<"payload">;
@@ -226,13 +222,22 @@ async function runOne(
     const runResult: RunResult = { kind: "success", returnValue };
     return { runResult, runOnCompleteInline: true };
   } catch (e: unknown) {
-    console.error(e);
     // We let the main loop handle the retries.
-    return {
-      runResult: failedResult(e),
-      nonRetryable: isNonRetryableError(e),
-    };
+    return failure(console, args.workId, e);
   }
+}
+
+/** How a job that threw should complete: rescheduled, or failed. */
+function failure(console: Logger, workId: Id<"work">, e: unknown) {
+  const reschedule = getReschedule(e);
+  if (reschedule) {
+    console.info(
+      `[worker] ${workId} rescheduled itself to run in ${reschedule.delayMs}ms`,
+    );
+    return { runResult: failedResult(e), reschedule };
+  }
+  console.error(e);
+  return { runResult: failedResult(e), nonRetryable: isNonRetryableError(e) };
 }
 
 // Helper mutation for actions to fetch work args
