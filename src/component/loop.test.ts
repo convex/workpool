@@ -264,9 +264,19 @@ describe("loop", () => {
       expect(await statusOf(workId)).toMatchObject({ state: "finished" });
     });
 
-    it("honors a cancellation inserted after the query selected a start", async () => {
+    it("honors a cancellation inserted after the query selected a packed start", async () => {
       await initialize();
-      const workId = await enqueueWork();
+      const [workId, siblingId] = await t.mutation(api.lib.enqueueBatch, {
+        items: Array.from({ length: 2 }, () => ({
+          fnType: "action" as const,
+          fnHandle: "test_handle",
+          fnName: "test_handle",
+          fnArgs: {},
+          runAt: Date.now(),
+        })),
+        config: { logLevel: "WARN" },
+      });
+      expect((await observe()).pendingStart).toHaveLength(1);
       const batch = await getWorkBatch();
       expect(batch.cancelations).toHaveLength(0);
       await t.mutation(api.lib.cancel, { id: workId });
@@ -275,7 +285,9 @@ describe("loop", () => {
       const o = await observe();
       expect(o.pendingStart).toHaveLength(0);
       // Its canceled completion holds the slot the start would have used.
-      expect(o.running.map((r) => r.workId)).toEqual([workId]);
+      expect(new Set(o.running.map((r) => r.workId))).toEqual(
+        new Set([workId, siblingId]),
+      );
       expect(await t.query((ctx) => ctx.db.get("work", workId))).toMatchObject({
         canceled: true,
       });
@@ -300,7 +312,7 @@ describe("loop", () => {
       await t.mutation(internal.loop.run, batch);
       let o = await observe();
       // Not retried: queued to be completed as canceled, holding a slot.
-      expect(o.pendingStart.map((p) => p.workId)).toEqual([workId]);
+      expect(o.pendingStart.flatMap((p) => p.workIds ?? [])).toEqual([workId]);
       expect(o.running).toHaveLength(0);
       await runLoop();
       o = await observe();
@@ -790,7 +802,7 @@ describe("loop", () => {
       await t.mutation(api.lib.cancel, { id: workId });
       await runLoop(); // moves its start to now
       let o = await observe();
-      expect(o.pendingStart.map((p) => p.workId)).toEqual([workId]);
+      expect(o.pendingStart.flatMap((p) => p.workIds ?? [])).toEqual([workId]);
       expect(fromTimestamp(o.pendingStart[0].segment as bigint)).toBeLessThan(
         runAt,
       );
@@ -877,7 +889,7 @@ describe("loop", () => {
       // Work doc still exists; pendingStart was re-inserted with backoff segment.
       const o = await observe();
       expect(o.pendingStart).toHaveLength(1);
-      expect(o.pendingStart[0].workId).toBe(workId);
+      expect(o.pendingStart[0].workIds).toEqual([workId]);
       const work = await t.run((ctx) => ctx.db.get("work", workId));
       expect(work?.pendingStartId).toBe(o.pendingStart[0]._id);
       expect(await statusOf(workId)).toMatchObject({
@@ -931,7 +943,7 @@ describe("loop", () => {
       const o = await observe();
       // Loop's direct effect: no retry was queued, work is marked canceled.
       // It's queued to start now, where it's completed as canceled.
-      expect(o.pendingStart.map((p) => p.workId)).toEqual([workId]);
+      expect(o.pendingStart.flatMap((p) => p.workIds ?? [])).toEqual([workId]);
       expect(o.running).toHaveLength(0);
       const work = await t.run(async (ctx) => ctx.db.get("work", workId));
       expect(work?.canceled).toBe(true);
@@ -956,6 +968,38 @@ describe("loop", () => {
       expect(o.pendingCancelation).toHaveLength(0);
       // Completed as canceled, holding a slot until that completion lands.
       expect(o.running.map((r) => r.workId)).toEqual([workId]);
+    });
+
+    it("removes multiple canceled members from one packed document", async () => {
+      await initialize();
+      const ids = await t.mutation(api.lib.enqueueBatch, {
+        items: Array.from({ length: 3 }, () => ({
+          fnType: "action" as const,
+          fnHandle: "test_handle",
+          fnName: "test_handle",
+          fnArgs: {},
+          runAt: Date.now() + 60_000,
+        })),
+        config: { logLevel: "WARN" },
+      });
+      for (const id of ids.slice(0, 2))
+        await t.mutation(api.lib.cancel, { id });
+      await runLoop();
+      // The two canceled members move to now, leaving their sibling scheduled.
+      const moved = await observe();
+      expect(moved.pendingStart.map((p) => p.workIds)).toEqual(
+        expect.arrayContaining(ids.map((id) => [id])),
+      );
+      await runLoop();
+      const after = await observe();
+      expect(after.pendingStart.map((p) => p.workIds)).toEqual([[ids[2]]]);
+      expect(new Set(after.running.map((r) => r.workId))).toEqual(
+        new Set(ids.slice(0, 2)),
+      );
+      await t.mutation(api.lib.cancel, { id: ids[2] });
+      await runLoop();
+      await runLoop();
+      expect((await observe()).pendingStart).toHaveLength(0);
     });
 
     it("removes a pendingStart cancellation before the work runs", async () => {
@@ -1237,6 +1281,110 @@ describe("loop", () => {
   // The out-of-order sweep: entries whose enqueue lost the race
   // ────────────────────────────────────────────────────────────────────
 
+  describe("packed enqueues", () => {
+    it("fills existing documents and packs overflow across ordering keys", async () => {
+      const expected = await t.run(async (ctx) => {
+        const runAts = [Date.now(), Date.now() + SECOND];
+        const groups: Id<"work">[][] = [[], []];
+        for (const count of [250, 270, 1]) {
+          const ids = await ctx.runMutation(api.lib.enqueueBatch, {
+            items: runAts.flatMap((runAt) =>
+              Array.from({ length: count }, () => ({
+                fnType: "action" as const,
+                fnHandle: "test_handle",
+                fnName: "test_handle",
+                fnArgs: {},
+                runAt,
+              })),
+            ),
+            config: {},
+          });
+          for (let i = 0; i < groups.length; i++) {
+            groups[i].push(...ids.slice(i * count, (i + 1) * count));
+          }
+        }
+        return groups.flat();
+      });
+
+      await t.run(async (ctx) => {
+        const docs = await ctx.db
+          .query("pendingStart")
+          .withIndex("segment")
+          .collect();
+        expect(docs.map((doc) => doc.workIds?.length)).toEqual([
+          256, 256, 9, 256, 256, 9,
+        ]);
+        expect(docs.flatMap((doc) => doc.workIds ?? [])).toEqual(expected);
+        await Promise.all(
+          docs.flatMap((doc) =>
+            doc.workIds!.map(async (workId) => {
+              const work = await ctx.db.get("work", workId);
+              expect(work?.pendingStartId).toBe(doc._id);
+            }),
+          ),
+        );
+      });
+    });
+
+    it("packs a batch enqueue into one document and drains it", async () => {
+      await initialize({ maxParallelism: 3 });
+      const runAt = Date.now() + 100 * SECOND;
+      const ids = await t.mutation(api.lib.enqueueBatch, {
+        items: Array.from({ length: 5 }, (_, i) => ({
+          fnType: "action" as const,
+          fnHandle: "test_handle",
+          fnName: `fn${i}`,
+          fnArgs: i === 0 ? { data: "x".repeat(9_000) } : {},
+          runAt: i < 4 ? Date.now() : runAt,
+        })),
+        config: {},
+      });
+
+      // A payload write must not change the returned ID order.
+      await t.run(async (ctx) => {
+        const works = await Promise.all(
+          ids.map((id) => ctx.db.get("work", id)),
+        );
+        expect(works.map((work) => work?.fnName)).toEqual([
+          "fn0",
+          "fn1",
+          "fn2",
+          "fn3",
+          "fn4",
+        ]);
+        expect(works[0]?.payloadId).toBeDefined();
+      });
+
+      // One document for the four ready entries, one for the scheduled one.
+      let o = await observe();
+      expect(o.pendingStart).toHaveLength(2);
+      const ready = o.pendingStart.find((p) => p.scanTs === undefined)!;
+      const scheduled = o.pendingStart.find((p) => p.scanTs !== undefined)!;
+      expect(ready.workIds).toEqual(ids.slice(0, 4));
+      expect(scheduled.workIds).toEqual([ids[4]]);
+      expect(scheduled.segment).toBe(toTimestamp(runAt));
+      expect(scheduled.scanTs).toBeDefined();
+
+      // Capacity 3: the ready document shrinks by a patch, then empties.
+      await runLoop();
+      o = await observe();
+      expect(o.running).toHaveLength(3);
+      expect(o.pendingStart.find((p) => p._id === ready._id)?.workIds).toEqual([
+        ids[3],
+      ]);
+      for (const r of o.running) {
+        await simulateCompletion(r.workId, {
+          kind: "success",
+          returnValue: null,
+        });
+      }
+      await runLoop();
+      o = await observe();
+      expect(o.running.map((r) => r.workId)).toEqual([ids[3]]);
+      expect(o.pendingStart.map((p) => p._id)).toEqual([scheduled._id]);
+    });
+  });
+
   describe("out-of-order sweep", () => {
     /**
      * A near-future enqueue whose commit took longer than its delay: the
@@ -1254,7 +1402,7 @@ describe("loop", () => {
           attempts: 0,
         });
         const pendingStartId = await ctx.db.insert("pendingStart", {
-          workId,
+          workIds: [workId],
           segment: cursor - 1n,
           scanTs: ctx.db.vars.commitTs,
         });
@@ -1316,9 +1464,9 @@ describe("loop", () => {
       // uncovered rather than passing it.
       const idle = await runLoop();
       expect(idle.kind).toBe("idle");
-      expect((await observe()).pendingStart.map((p) => p.workId)).toEqual([
-        lostId,
-      ]);
+      expect(
+        (await observe()).pendingStart.flatMap((p) => p.workIds ?? []),
+      ).toEqual([lostId]);
 
       await simulateCompletion(
         firstId,
@@ -1329,6 +1477,63 @@ describe("loop", () => {
       const o = await observe();
       expect(o.pendingStart).toHaveLength(0);
       expect(o.running.map((r) => r.workId)).toEqual([lostId]);
+    });
+
+    it("drains a packed document with more entries than start slots", async () => {
+      await initialize({ maxParallelism: 2 });
+      // Run something so the incoming cursor is somewhere real, then land a
+      // 5-entry document behind it — a batch enqueue that lost the race.
+      await runLoop();
+      const seedId = await enqueueWork();
+      await runLoop();
+      const cursor = (await observe()).segmentCursors!.incoming;
+      const lostIds = await t.run(async (ctx) => {
+        const ids = [];
+        for (let i = 0; i < 5; i++) {
+          ids.push(
+            await ctx.db.insert("work", {
+              fnType: "action",
+              fnHandle: "test_handle",
+              fnName: "test_handle",
+              fnArgs: {},
+              attempts: 0,
+            }),
+          );
+        }
+        const pendingStartId = await ctx.db.insert("pendingStart", {
+          workIds: ids,
+          segment: cursor - 1n,
+          scanTs: ctx.db.vars.commitTs,
+        });
+        await Promise.all(
+          ids.map((id) => ctx.db.patch("work", id, { pendingStartId })),
+        );
+        return ids;
+      });
+      await simulateCompletion(
+        seedId,
+        { kind: "success", returnValue: null },
+        0,
+      );
+
+      // Two slots per iteration: the document shrinks by patches, and the
+      // sweep cursor waits for it to drain before covering its stamp.
+      const started = new Set<Id<"work">>();
+      for (let i = 0; i < 5; i++) {
+        await runLoop();
+        const o = await observe();
+        for (const r of o.running) started.add(r.workId);
+        for (const r of o.running) {
+          await simulateCompletion(
+            r.workId,
+            { kind: "success", returnValue: null },
+            0,
+          );
+        }
+        if (started.size === 5) break;
+      }
+      expect([...started].sort()).toEqual([...lostIds].sort());
+      expect((await observe()).pendingStart).toHaveLength(0);
     });
 
     it("caps the cursor at the snapshot when starting wall-keyed work", async () => {
@@ -1378,7 +1583,7 @@ describe("loop", () => {
       await runLoop();
       let o = await observe();
       expect(o.running.map((r) => r.workId)).toEqual([laterId]);
-      const retry = o.pendingStart.find((p) => p.workId === workId);
+      const retry = o.pendingStart.find((p) => p.workIds?.includes(workId));
       assert(retry);
       // Date.now() >= snapshot, so it's eligible next iteration.
       expect(retry.segment).toBeGreaterThanOrEqual(o.segmentCursors!.incoming);
@@ -1403,8 +1608,8 @@ describe("loop", () => {
         });
         return { runAt, workId };
       });
-      const entry = (await observe()).pendingStart.find(
-        (p) => p.workId === workId,
+      const entry = (await observe()).pendingStart.find((p) =>
+        p.workIds?.includes(workId),
       );
       assert(entry);
       expect(entry.segment).toBe(toTimestamp(runAt));
