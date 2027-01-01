@@ -237,7 +237,8 @@ export const legacyCandidates = internalQuery({
       const work = await ctx.db.get("work", r.workId);
       if (work && !work.completionId) {
         const { workId, scheduledId, started } = r;
-        jobs.push({ workId, scheduledId, started, attempt: work.attempts });
+        const attempt = r.attempt ?? work.attempts;
+        jobs.push({ workId, scheduledId, started, attempt });
       }
     }
     return jobs;
