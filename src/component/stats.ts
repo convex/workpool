@@ -66,6 +66,27 @@ export function recordCompleted(
   });
 }
 
+/**
+ * Logged at the default log level, like the report: work whose completion
+ * failed went to the dead-letter queue and its onComplete hasn't run. It stays
+ * there until it's retried or discarded by hand (see deadLetter.ts).
+ */
+export function recordDeadLettered(
+  console: Logger,
+  work: Doc<"work">,
+  error: string,
+  completionId: Id<"_scheduled_functions"> | undefined,
+) {
+  console.event("deadLettered", {
+    workId: work._id,
+    fnName: work.fnName,
+    attempt: work.attempts,
+    error,
+    completionId,
+    deadLetteredAt: Date.now(),
+  });
+}
+
 export async function generateReport(
   ctx: MutationCtx,
   console: Logger,
@@ -209,6 +230,7 @@ export const diagnostics = internalQuery({
       running: inProgressWork - pendingCompletion,
       completing: pendingCompletion,
       spareCapacity: maxParallelism - inProgressWork,
+      deadLettered: await (ctx.db.query("deadLetter") as any).count(),
       runStatus: runStatus?.kind,
     };
   },

@@ -11,6 +11,7 @@ import type { SystemDataModel } from "convex/server";
 import { createLogger, type Logger } from "./logging.js";
 import { type CompleteJob, completeHandler } from "./complete.js";
 import { kickMainLoop } from "./kick.js";
+import { recordDeadLettered } from "./stats.js";
 import { RECOVERY_BATCH_SIZE, RECOVERY_THRESHOLD_MS } from "./loop.js";
 
 /**
@@ -312,7 +313,15 @@ export const recoverLegacy = internalMutation({
         console.error(
           `${preamble} succeeded but its completion is gone; dead-lettering it`,
         );
-        if (await deadLetter(ctx, work, undefined, "completion not found")) {
+        if (
+          await deadLetter(
+            ctx,
+            console,
+            work,
+            undefined,
+            "completion not found",
+          )
+        ) {
           result.resultGone++;
         }
         continue;
@@ -404,7 +413,13 @@ async function recoverCompletion(
   console.error(
     `${preamble} completion ${completionId} failed (${error}); dead-lettering it`,
   );
-  return deadLetter(ctx, work, completion ? completionId : undefined, error);
+  return deadLetter(
+    ctx,
+    console,
+    work,
+    completion ? completionId : undefined,
+    error,
+  );
 }
 
 /**
@@ -414,6 +429,7 @@ async function recoverCompletion(
  */
 async function deadLetter(
   ctx: MutationCtx,
+  console: Logger,
   work: Doc<"work">,
   completionId: Id<"_scheduled_functions"> | undefined,
   error: string,
@@ -441,6 +457,7 @@ async function deadLetter(
     runResult: { kind: "failed", error: `Completion failed: ${error}` },
     retry: false,
   });
+  recordDeadLettered(console, work, error, completionId);
   return true;
 }
 

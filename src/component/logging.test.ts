@@ -44,4 +44,26 @@ describe("logging", () => {
       expect(effectiveLogLevel("INFO")).toBe("ERROR");
     });
   });
+
+  describe("events", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("logs the report and dead-lettering at REPORT, and other events below", () => {
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      const logger = createLogger("REPORT");
+      logger.event("report", {});
+      logger.event("deadLettered", {});
+      logger.event("completed", {});
+      expect(info.mock.calls.map(([line]) => JSON.parse(line).event)).toEqual([
+        "report",
+        "deadLettered",
+      ]);
+    });
+
+    it("doesn't log dead-lettering above REPORT", () => {
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      createLogger("WARN").event("deadLettered", {});
+      expect(info).not.toHaveBeenCalled();
+    });
+  });
 });
